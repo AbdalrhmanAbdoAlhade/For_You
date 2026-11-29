@@ -2,11 +2,14 @@
 
 namespace App\Http\Resources;
 
+use App\Http\Resources\Concerns\HasStoryCounts;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class CreatorProfileResource extends JsonResource
 {
+    use HasStoryCounts;
+
     public function toArray(Request $request): array
     {
         $profile = $this->relationLoaded('influencerProfile')
@@ -16,15 +19,18 @@ class CreatorProfileResource extends JsonResource
         $stats = $this->stats ?? [];
 
         return [
-            'id'          => $this->id,
-            'name'        => $this->name,
-            'avatar'      => $this->avatar,
-            'handle'      => $profile?->handle,
-            'bio'         => $profile?->bio,
-            'social_links'=> $profile?->social_links ?? [],
+            'id'            => $this->id,
+            'slug'          => $profile?->handle,
+            'name'          => $this->name,
+            'avatar'        => $this->avatar,
+            'handle'        => $profile?->handle,
+            'bio'           => $profile?->bio,
+            'social_links'  => $profile?->social_links ?? [],
             'cover_image'   => $profile?->cover_image,
             'instagram_url' => $profile?->instagram_url,
-            'is_verified' => (bool) $this->is_verified,
+            'is_verified'   => (bool) $this->is_verified,
+
+            ...$this->storyCounts(),
 
             'stats' => [
                 'followers_count' => (int) ($stats['followers_count'] ?? 0),
@@ -41,7 +47,6 @@ class CreatorProfileResource extends JsonResource
                 ? BrandResource::collection($this->brands)
                 : [],
 
-            // placeholder — مفيش نظام campaigns حالياً
             'campaigns' => [],
         ];
     }

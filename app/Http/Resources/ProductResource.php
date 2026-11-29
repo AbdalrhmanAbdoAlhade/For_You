@@ -15,6 +15,9 @@ class ProductResource extends JsonResource
         $brand = $this->brand;
         $showBrand = $brand && ($isStaff || $brand->is_active);
 
+        // ref / ref_url / influencer_id بتتحط على الموديل من PromotionalLinkService::attachRefs
+        $attrs = $this->resource->getAttributes();
+
         return [
             'id'                => $this->id,
             'name'              => $this->localized('name'),
@@ -28,11 +31,11 @@ class ProductResource extends JsonResource
             'sku'               => $this->when($isStaff, $this->sku),
             'rating_avg'        => (float) $this->rating_avg,
             'reviews_count'     => (int) $this->reviews_count,
-            'has_variants' => (bool) (
-    $this->variants_count !== null
-        ? $this->variants_count > 0
-        : $this->variants()->exists()
-),
+            'has_variants'      => (bool) (
+                $this->variants_count !== null
+                    ? $this->variants_count > 0
+                    : $this->variants()->exists()
+            ),
             'variants'          => ProductVariantResource::collection($this->whenLoaded('variants')),
             'in_stock'          => $this->when(!$isStaff, $this->stock > 0),
             'images'            => $this->images ?? [],
@@ -41,28 +44,35 @@ class ProductResource extends JsonResource
             'category'          => new CategoryResource($this->whenLoaded('category')),
             'brand'             => $showBrand ? new BrandResource($brand) : null,
             'likes_count'       => $this->whenCounted('likers'),
-            'influencers' => $this->when(
-    true, // دائمًا موجود في الـ JSON
-    function () use ($isStaff) {
-        // لو العلاقة مش محمّلة → رجّع []
-        if (!$this->relationLoaded('styledBy')) {
-            return [];
-        }
 
-        $collection = $this->styledBy;
+            // خاصة بالـ endpoints اللي بتتحدد فيها مؤثر (picks / products / brand picks)
+            'ref'               => $this->when(array_key_exists('ref', $attrs), fn () => $attrs['ref']),
+            'ref_url'           => $this->when(array_key_exists('ref_url', $attrs), fn () => $attrs['ref_url']),
+            'influencer_id'     => $this->when(array_key_exists('influencer_id', $attrs), fn () => $attrs['influencer_id']),
 
-        // موظف / عنده صلاحية → UserResource كامل
-        if ($isStaff) {
-            return UserResource::collection($collection);
-        }
+            'influencers'       => $this->when(true, function () use ($isStaff) {
+                if (!$this->relationLoaded('styledBy')) {
+                    return [];
+                }
 
-        // يوزر عادي → name + image فقط
-        return $collection->map(fn ($u) => [
-            'name'  => $u->name,
-            'image' => $u->avatar, // الـ avatar أصلًا URL كامل
-        ])->values()->all();
-    }
-),
+                $collection = $this->styledBy;
+
+                if ($isStaff) {
+                    return UserResource::collection($collection);
+                }
+
+                return $collection->map(function ($u) {
+                    $a = $u->getAttributes();
+
+                    return [
+                        'id'      => $u->id,
+                        'name'    => $u->name,
+                        'image'   => $u->avatar,
+                        'ref'     => $a['ref'] ?? null,
+                        'ref_url' => $a['ref_url'] ?? null,
+                    ];
+                })->values()->all();
+            }),
             'created_at'        => $this->created_at?->toDateTimeString(),
         ];
     }
