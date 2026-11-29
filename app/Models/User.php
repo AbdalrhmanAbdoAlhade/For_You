@@ -11,6 +11,7 @@ use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 use App\Models\Permission;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Support\Str;
 
 
 class User extends Authenticatable
@@ -252,7 +253,25 @@ public function brands(): BelongsToMany
         ->withPivot('is_active')
         ->withTimestamps();
 }
-  
+  /** يدوّر على المؤثر بالـ slug (handle)، ولو الـ key أرقام بس يدوّر بالـ id */
+public function scopeByCreatorKey($query, string $key)
+{
+    $key = Str::lower(trim($key));
+
+    if (ctype_digit($key)) {
+        return $query->where('users.id', (int) $key);
+    }
+
+    return $query->whereHas('influencerProfile', fn ($q) => $q->where('handle', $key));
+}
+
+/** slug المؤثر (من البروفايل لو متحمّل، بدون N+1) */
+public function getSlugAttribute(): ?string
+{
+    return $this->relationLoaded('influencerProfile')
+        ? $this->influencerProfile?->handle
+        : null;
+}
       /** تقييمات المستخدم على المنتجات (tab Reviews في بروفايل الكريتور) */
     public function reviews(): HasMany
     {

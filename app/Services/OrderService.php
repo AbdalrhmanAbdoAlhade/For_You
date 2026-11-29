@@ -16,6 +16,7 @@ use Illuminate\Support\Str;
 use Illuminate\Database\UniqueConstraintViolationException;
 use App\Notifications\OrderStatusUpdated;
 use App\Notifications\NewCommission;
+use Illuminate\Support\Collection;
 
 class OrderService
 {
@@ -92,6 +93,53 @@ class OrderService
         return $out;
     }
 
+  /**
+ * يدمج ref + refs[] في قايمة واحدة من غير تكرار (الحد الأقصى 20).
+ *
+ * @return array<int,string>
+ */
+public function normalizeRefs(?string $ref, ?array $refs = []): array
+{
+    return collect([$ref, ...($refs ?? [])])
+        ->filter(fn ($r) => is_string($r) && trim($r) !== '')
+        ->map(fn ($r) => trim($r))
+        ->unique(fn ($r) => strtoupper($r))
+        ->take(20)
+        ->values()
+        ->all();
+}
+
+/**
+ * نتيجة كل كود: متطبق ولا لأ (للـ quote).
+ *
+ * @param array<int,string> $refs
+ * @return array<int,array{ref:string,applied:bool,influencer_id:?int,product_id:?int}>
+ */
+public function appliedRefs(User $customer, array $refs, array $items): array
+{
+    $ids = array_map(fn ($i) => (int) $i['product_id'], $items);
+
+    return array_map(function (string $ref) use ($customer, $ids) {
+        $link = $this->resolveLink($ref, $customer, $ids);
+
+        return [
+            'ref'           => $ref,
+            'applied'       => $link !== null,
+            'influencer_id' => $link?->influencer_id,
+            'product_id'    => $link?->product_id,
+        ];
+    }, $refs);
+}
+
+/** كل اللينكات الصالحة من القايمة (من غير تكرار) */
+protected function resolveLinks(array $refs, User $customer, array $orderedProductIds, array $contact = []): Collection
+{
+    return collect($refs)
+        ->map(fn ($ref) => $this->resolveLink($ref, $customer, $orderedProductIds, $contact))
+        ->filter()
+        ->unique('id')
+        ->values();
+}
     public function isRefApplicable(User $customer, ?string $ref, array $items): bool
     {
         if (!$ref) {
@@ -103,155 +151,151 @@ class OrderService
         return $this->resolveLink($ref, $customer, $ids) !== null;
     }
 
-    public function createOrder(User $customer, array $data): Order
-    {
-        return DB::transaction(function () use ($customer, $data) {
+   public function createOrder(User $customer, array $data): Order
+{
+    return DB::transaction(function () use ($customer, $data) {
 
-            [$lines, $subtotal] = $this->buildLines($data['items'], true);
+        [$lines, $subtotal] = $this->buildLines($data['items'], true);
 
-            // تم إضافة shipping_method و payment_method هنا
-            $pricing = $this->pricingService->calculate(
-                $subtotal,
-                $data['coupon_code'] ?? null,
-                $data['city'] ?? null,
-                $customer,
-                true, // is_checkout = true
-                $data['shipping_method'] ?? null,
-                $data['payment_method'] ?? null
-            );
+        $pricing = $this->pricingService->calculate(
+            $subtotal,
+            $data['coupon_code'] ?? null,
+            $data['city'] ?? null,
+            $customer,
+            true, // is_checkout = true
+            $data['shipping_method'] ?? null,
+            $data['payment_method'] ?? null
+        );
 
-            $coupon = $pricing['coupon'];
+        $coupon = $pricing['coupon'];
 
-            $orderedProductIds = array_values(array_unique(
-                array_map(fn ($line) => (int) $line['product']->id, $lines)
-            ));
+        $orderedProductIds = array_values(array_unique(
+            array_map(fn ($line) => (int) $line['product']->id, $lines)
+        ));
 
-            $link = $this->resolveLink(
-                $data['ref'] ?? null,
-                $customer,
-                $orderedProductIds,
-                [
-                    'phone' => $data['customer_phone'] ?? null,
-                    'email' => $data['customer_email'] ?? null,
-                ]
-            );
+        // ref أو refs[]: الأوردر بيتربط بأول لينك صالح
+        $link = $this->resolveLinks(
+            $this->normalizeRefs($data['ref'] ?? null, $data['refs'] ?? []),
+            $customer,
+            $orderedProductIds,
+            [
+                'phone' => $data['customer_phone'] ?? null,
+                'email' => $data['customer_email'] ?? null,
+            ]
+        )->first();
 
-            $linkProductId = $link?->product_id;
+        $linkProductId = $link?->product_id;
 
-            $commissionPercentages = collect();
+        $commissionPercentages = collect();
+
+        if ($link && $link->influencer_id) {
+            $commissionPercentages = DB::table('influencer_product')
+                ->where('influencer_id', $link->influencer_id)
+                ->where('is_active', true)
+                ->whereIn('product_id', $orderedProductIds)
+                ->pluck('commission_percentage', 'product_id');
+        }
+
+        $order = $this->createOrderRecord([
+            'customer_id'         => $customer->id,
+            'influencer_id'       => $link?->influencer_id,
+            'promotional_link_id' => $link?->id,
+            'coupon_id'           => $coupon?->id,
+            'coupon_code'         => $coupon?->code,
+            'status'              => 'new',
+            'subtotal'            => $pricing['subtotal'],
+            'discount'            => $pricing['discount'],
+            'shipping_method'     => $pricing['shipping_method'],
+            'shipping_cost'       => $pricing['shipping_cost'],
+            'cod_fee'             => $pricing['cod_fee'],
+            'total'               => $pricing['total'],
+            'customer_name'       => $data['customer_name'],
+            'customer_phone'      => $data['customer_phone'],
+            'customer_email'      => $data['customer_email'] ?? null,
+            'shipping_address'    => $data['shipping_address'],
+            'city'                => $data['city'] ?? null,
+            'country'             => $data['country'] ?? null,
+            'governorate'         => $data['governorate'] ?? null,
+            'street_address'      => $data['street_address'] ?? null,
+            'building'            => $data['building'] ?? null,
+            'floor'               => $data['floor'] ?? null,
+            'apartment'           => $data['apartment'] ?? null,
+            'latitude'            => $data['latitude'] ?? null,
+            'longitude'           => $data['longitude'] ?? null,
+            'notes'               => $data['notes'] ?? null,
+        ]);
+
+        OrderStatusHistory::create([
+            'order_id'        => $order->id,
+            'status'          => 'new',
+            'previous_status' => null,
+            'changed_by'      => $customer->id,
+            'note'            => null,
+        ]);
+
+        $affectedProductIds = [];
+
+        foreach ($lines as $line) {
+            $product = $line['product'];
+            $variant = $line['variant'];
+
+            $frozenPercentage = null;
 
             if ($link && $link->influencer_id) {
-                $commissionPercentages = DB::table('influencer_product')
-                    ->where('influencer_id', $link->influencer_id)
-                    ->where('is_active', true)
-                    ->whereIn('product_id', $orderedProductIds)
-                    ->pluck('commission_percentage', 'product_id');
-            }
+                $eligible = $linkProductId === null
+                    || (int) $linkProductId === (int) $product->id;
 
-            // تم إضافة shipping_method, shipping_cost, cod_fee هنا
-            $order = $this->createOrderRecord([
-                'customer_id'         => $customer->id,
-                'influencer_id'       => $link?->influencer_id,
-                'promotional_link_id' => $link?->id,
-                'coupon_id'           => $coupon?->id,
-                'coupon_code'         => $coupon?->code,
-                'status'              => 'new',
-                'subtotal'            => $pricing['subtotal'],
-                'discount'            => $pricing['discount'],
-                'shipping_method'     => $pricing['shipping_method'],
-                'shipping_cost'       => $pricing['shipping_cost'],
-                'cod_fee'             => $pricing['cod_fee'],
-                'total'               => $pricing['total'],
-                'customer_name'       => $data['customer_name'],
-                'customer_phone'      => $data['customer_phone'],
-                'customer_email'      => $data['customer_email'] ?? null,
-                'shipping_address'    => $data['shipping_address'],
-                'city'                => $data['city'] ?? null,
-                'country'             => $data['country'] ?? null,
-                'governorate'          => $data['governorate'] ?? null,
-                'street_address'       => $data['street_address'] ?? null,
-                'building'             => $data['building'] ?? null,
-                'floor'                => $data['floor'] ?? null,
-                'apartment'            => $data['apartment'] ?? null,
-                'latitude'             => $data['latitude'] ?? null,
-                'longitude'            => $data['longitude'] ?? null,
-                'notes'                => $data['notes'] ?? null,
-            ]);
-
-            // 1) تسجيل الحالة الأولى عند الإنشاء
-            OrderStatusHistory::create([
-                'order_id'        => $order->id,
-                'status'          => 'new',
-                'previous_status' => null,
-                'changed_by'      => $customer->id,
-                'note'            => null,
-            ]);
-          
-            $affectedProductIds = [];
-
-            foreach ($lines as $line) {
-                $product = $line['product'];
-                $variant = $line['variant'];
-
-                $frozenPercentage = null;
-
-                if ($link && $link->influencer_id) {
-                    $eligible = $linkProductId === null
-                        || (int) $linkProductId === (int) $product->id;
-
-                    if ($eligible && $commissionPercentages->has($product->id)) {
-                        $frozenPercentage = self::resolveCommissionPercentage(
-                            $commissionPercentages->get($product->id)
-                        );
-                    }
-                }
-
-                $pricingLine = $product->resolvePrice($variant);
-
-                OrderItem::create([
-                    'order_id'              => $order->id,
-                    'product_id'            => $product->id,
-                    'variant_id'            => $variant?->id,
-                    'variant_size'          => $variant?->size,
-                    'variant_color'         => $variant?->color,
-                    'variant_sku'           => $variant?->sku,
-                    'product_name'          => $product->localized('name'),
-                    'price'                 => $pricingLine['price'],
-                    'discount_price'        => $pricingLine['discount_price'],
-                    'commission_percentage' => $frozenPercentage,
-                    'quantity'              => $line['qty'],
-                    'total'                 => $line['lineTotal'],
-                ]);
-
-                if ($variant) {
-                    $variant->decrement('stock', $line['qty']);
-                    $affectedProductIds[$product->id] = true;
-                } else {
-                    $product->decrement('stock', $line['qty']);
+                if ($eligible && $commissionPercentages->has($product->id)) {
+                    $frozenPercentage = self::resolveCommissionPercentage(
+                        $commissionPercentages->get($product->id)
+                    );
                 }
             }
 
-            // مزامنة products.stock مع مجموع variants (للمنتجات اللي عندها variants)
-            foreach (array_keys($affectedProductIds) as $productId) {
-                $fresh = Product::find($productId);
-                if ($fresh) {
-                    $this->variantService->syncProductStock($fresh);
-                }
-            }
+            $pricingLine = $product->resolvePrice($variant);
 
-            $coupon?->increment('used_count');
-
-            Payment::create([
-                'order_id'       => $order->id,
-                'payment_method' => $data['payment_method'] ?? config('store.default_payment_method'),
-                'amount'         => $pricing['total'],
-                'status'         => 'pending',
+            OrderItem::create([
+                'order_id'              => $order->id,
+                'product_id'            => $product->id,
+                'variant_id'            => $variant?->id,
+                'variant_size'          => $variant?->size,
+                'variant_color'         => $variant?->color,
+                'variant_sku'           => $variant?->sku,
+                'product_name'          => $product->localized('name'),
+                'price'                 => $pricingLine['price'],
+                'discount_price'        => $pricingLine['discount_price'],
+                'commission_percentage' => $frozenPercentage,
+                'quantity'              => $line['qty'],
+                'total'                 => $line['lineTotal'],
             ]);
 
-            return $order->load(['items', 'payment']);
-        });
-    }
+            if ($variant) {
+                $variant->decrement('stock', $line['qty']);
+                $affectedProductIds[$product->id] = true;
+            } else {
+                $product->decrement('stock', $line['qty']);
+            }
+        }
 
+        foreach (array_keys($affectedProductIds) as $productId) {
+            $fresh = Product::find($productId);
+            if ($fresh) {
+                $this->variantService->syncProductStock($fresh);
+            }
+        }
+
+        $coupon?->increment('used_count');
+
+        Payment::create([
+            'order_id'       => $order->id,
+            'payment_method' => $data['payment_method'] ?? config('store.default_payment_method'),
+            'amount'         => $pricing['total'],
+            'status'         => 'pending',
+        ]);
+
+        return $order->load(['items', 'payment']);
+    });
+}
     public function cancelByCustomer(User $customer, int $orderId): Order
     {
         return DB::transaction(function () use ($customer, $orderId) {

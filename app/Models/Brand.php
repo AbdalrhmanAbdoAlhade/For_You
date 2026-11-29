@@ -65,4 +65,17 @@ class Brand extends Model
     {
         return $query->where('is_active', true);
     }
+  /** slug الأول، ولو الـ key أرقام يدوّر كمان بالـ id (fallback) */
+public function scopeByKey($query, string $key)
+{
+    $key = trim($key);
+
+    return $query->where(function ($q) use ($key) {
+        $q->where('slug', $key);
+
+        if (ctype_digit($key)) {
+            $q->orWhere('id', (int) $key);
+        }
+    })->orderByRaw('slug = ? DESC', [$key]);
+}
 }

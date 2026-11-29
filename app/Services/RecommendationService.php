@@ -24,7 +24,7 @@ class RecommendationService
         $query = Product::query()
             ->active()
             ->inStock()
-            ->with(['category', 'brand'])
+            ->with(['category', 'brand', 'styledBy'])
             ->withCount('likers');
 
         $scoreParts = [];

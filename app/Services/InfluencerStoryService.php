@@ -278,54 +278,97 @@ public function discoverRail(?User $viewer = null, int $limit = 20): Collection
     // Internals
     // ======================================================================
 
-    protected function buildRail(
+    /**
+ * يحسب إجمالي القصص الحية وعدد اللي العميل شافه لكل كريتور (query واحدة).
+ * seen_count = null للزائر.
+ *
+ * @param iterable<User> $creators
+ */
+public function attachStoryCounts(iterable $creators, ?User $viewer = null): void
+{
+    $creators = collect($creators)->filter();
+
+    if ($creators->isEmpty()) {
+        return;
+    }
+
+    $rows = DB::table('influencer_stories as s')
+        ->leftJoin('influencer_story_views as v', function ($join) use ($viewer) {
+            $join->on('v.story_id', '=', 's.id');
+
+            if ($viewer) {
+                $join->where('v.user_id', '=', $viewer->id);
+            } else {
+                $join->whereRaw('1 = 0');
+            }
+        })
+        ->whereIn('s.influencer_id', $creators->pluck('id')->all())
+        ->where('s.is_active', true)
+        ->where('s.expires_at', '>', now())
+        ->groupBy('s.influencer_id')
+        ->selectRaw('s.influencer_id, COUNT(*) as total, COUNT(v.id) as seen')
+        ->get()
+        ->keyBy('influencer_id');
+
+    foreach ($creators as $creator) {
+        $row   = $rows->get($creator->id);
+        $total = (int) ($row->total ?? 0);
+        $seen  = (int) ($row->seen ?? 0);
+
+        $creator->setAttribute('stories_count', $total);
+        $creator->setAttribute('seen_count', $viewer ? $seen : null);
+        $creator->setAttribute('has_stories', $total > 0);
+        $creator->setAttribute('has_unseen', $total > $seen);
+    }
+}
+
+protected function buildRail(
     Collection $creators,
     ?User $viewer,
     bool $preserveOrder = false
-): Collection
-    {
-        if ($creators->isEmpty()) {
-            return collect();
-        }
-
-        $stories = InfluencerStory::query()
-            ->live()
-            ->whereIn('influencer_id', $creators->pluck('id')->all())
-            ->get(['id', 'influencer_id', 'created_at']);
-
-        $seen      = $viewer ? $this->idsFor('influencer_story_views', $viewer->id, $stories->pluck('id')->all()) : [];
-        $byCreator = $stories->groupBy('influencer_id');
-
-    
-$rail = $creators->map(function (User $creator) use ($byCreator, $seen) {
-    $mine = $byCreator->get($creator->id, collect());
-
-    $creator->setAttribute('stories_count', $mine->count());
-    $creator->setAttribute('has_stories', $mine->isNotEmpty());
-    $creator->setAttribute(
-        'has_unseen',
-        $mine->contains(fn ($s) => !in_array($s->id, $seen))
-    );
-    $creator->setAttribute(
-        'latest_story_at',
-        $mine->isNotEmpty() ? $mine->max('created_at') : null
-    );
-
-    return $creator;
-});
-
-if ($preserveOrder) {
-    return $rail->values();
-}
-
-return $rail
-    ->sortBy(fn (User $c) => [
-        $c->has_unseen ? 0 : ($c->has_stories ? 1 : 2),
-        -($c->latest_story_at ? $c->latest_story_at->timestamp : 0),
-    ])
-    ->values();
-
+): Collection {
+    if ($creators->isEmpty()) {
+        return collect();
     }
+
+    // slug + cover_image للرايل (query واحدة لكل الكريتورز)
+    $creators->loadMissing('influencerProfile');
+
+    $stories = InfluencerStory::query()
+        ->live()
+        ->whereIn('influencer_id', $creators->pluck('id')->all())
+        ->get(['id', 'influencer_id', 'created_at']);
+
+    $seen      = $viewer ? $this->idsFor('influencer_story_views', $viewer->id, $stories->pluck('id')->all()) : [];
+    $byCreator = $stories->groupBy('influencer_id');
+
+    $rail = $creators->map(function (User $creator) use ($byCreator, $seen, $viewer) {
+        $mine      = $byCreator->get($creator->id, collect());
+        $seenCount = $mine->filter(fn ($s) => in_array($s->id, $seen))->count();
+
+        $creator->setAttribute('stories_count', $mine->count());
+        $creator->setAttribute('seen_count', $viewer ? $seenCount : null);
+        $creator->setAttribute('has_stories', $mine->isNotEmpty());
+        $creator->setAttribute('has_unseen', $mine->count() > $seenCount);
+        $creator->setAttribute(
+            'latest_story_at',
+            $mine->isNotEmpty() ? $mine->max('created_at') : null
+        );
+
+        return $creator;
+    });
+
+    if ($preserveOrder) {
+        return $rail->values();
+    }
+
+    return $rail
+        ->sortBy(fn (User $c) => [
+            $c->has_unseen ? 0 : ($c->has_stories ? 1 : 2),
+            -($c->latest_story_at ? $c->latest_story_at->timestamp : 0),
+        ])
+        ->values();
+}
 
     protected function normalizeProductIds(array $raw): array
     {

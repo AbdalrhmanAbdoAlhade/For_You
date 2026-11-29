@@ -77,95 +77,88 @@ class SearchService
     // Creators
     // ============================================================
 
-    public function searchCreators(string $q, int $perPage = 15): LengthAwarePaginator
-    {
-        $perPage = min(max($perPage, 1), self::MAX_PER_PAGE);
+    public function searchCreators(string $q, int $perPage = 15, ?User $viewer = null): LengthAwarePaginator
+{
+    $perPage = min(max($perPage, 1), self::MAX_PER_PAGE);
 
-        return User::query()
-            ->where('type', 'influencer')
-            ->where('is_active', true)
-            ->where('name', 'like', "%{$q}%")
-            ->select('users.*')
-            ->selectSub($this->followersSubquery(), 'followers_count')
-            ->selectSub($this->followingSubquery(), 'following_count')
-            ->orderByRaw(
-                "CASE
-                    WHEN name LIKE ? THEN 3
-                    WHEN name LIKE ? THEN 2
-                    ELSE 1
-                END DESC",
-                ["{$q}%", "%{$q}%"]
-            )
-            ->orderByDesc(DB::raw('(SELECT COUNT(*) FROM influencer_follows WHERE influencer_id = users.id)'))
-            ->orderBy('id')
-            ->paginate($perPage);
-    }
+    $paginator = User::query()
+        ->where('type', 'influencer')
+        ->where('is_active', true)
+        ->where(function ($qq) use ($q) {
+            $qq->where('name', 'like', "%{$q}%")
+               ->orWhereHas('influencerProfile', fn ($p) => $p->where('handle', 'like', "%{$q}%"));
+        })
+        ->with('influencerProfile')
+        ->select('users.*')
+        ->selectSub($this->followersSubquery(), 'followers_count')
+        ->selectSub($this->followingSubquery(), 'following_count')
+        ->orderByRaw(
+            "CASE
+                WHEN name LIKE ? THEN 3
+                WHEN name LIKE ? THEN 2
+                ELSE 1
+            END DESC",
+            ["{$q}%", "%{$q}%"]
+        )
+        ->orderByDesc(DB::raw('(SELECT COUNT(*) FROM influencer_follows WHERE influencer_id = users.id)'))
+        ->orderBy('id')
+        ->paginate($perPage);
 
-    protected function followersSubquery()
-    {
-        return DB::table('influencer_follows')
-            ->selectRaw('count(*)')
-            ->whereColumn('influencer_id', 'users.id');
-    }
+    app(InfluencerStoryService::class)->attachStoryCounts($paginator->items(), $viewer);
 
-    protected function followingSubquery()
-    {
-        return DB::table('influencer_follows')
-            ->selectRaw('count(*)')
-            ->whereColumn('user_id', 'users.id');
-    }
+    return $paginator;
+}
 
     // ============================================================
     // Unified (previews only)
     // ============================================================
 
-    /**
-     * @return array{products: array, brands: array, creators: array, total: int}
-     */
-    public function searchAll(string $q, array $filters = [], string $type = 'all'): array
-    {
-        $includeProducts = in_array($type, ['all', 'products'], true);
-        $includeBrands   = in_array($type, ['all', 'brands'], true);
-        $includeCreators = in_array($type, ['all', 'creators'], true);
+   /**
+ * @return array{products: array, brands: array, creators: array, total: int}
+ */
+public function searchAll(string $q, array $filters = [], string $type = 'all', ?User $viewer = null): array
+{
+    $includeProducts = in_array($type, ['all', 'products'], true);
+    $includeBrands   = in_array($type, ['all', 'brands'], true);
+    $includeCreators = in_array($type, ['all', 'creators'], true);
 
-        $products = $brands = $creators = null;
-        $total = 0;
+    $products = $brands = $creators = null;
+    $total = 0;
 
-        if ($includeProducts) {
-            $p = $this->searchProducts($q, $filters, self::PREVIEW_LIMIT);
-            $products = [
-                'data'  => \App\Http\Resources\ProductResource::collection($p->items()),
-                'total' => $p->total(),
-            ];
-            $total += $p->total();
-        }
-
-        if ($includeBrands) {
-            $b = $this->searchBrands($q, self::PREVIEW_LIMIT);
-            $brands = [
-                'data'  => \App\Http\Resources\BrandResource::collection($b->items()),
-                'total' => $b->total(),
-            ];
-            $total += $b->total();
-        }
-
-        if ($includeCreators) {
-            $c = $this->searchCreators($q, self::PREVIEW_LIMIT);
-            $creators = [
-                'data'  => \App\Http\Resources\CreatorResource::collection($c->items()),
-                'total' => $c->total(),
-            ];
-            $total += $c->total();
-        }
-
-        return [
-            'products' => $products,
-            'brands'   => $brands,
-            'creators' => $creators,
-            'total'    => $total,
+    if ($includeProducts) {
+        $p = $this->searchProducts($q, $filters, self::PREVIEW_LIMIT);
+        $products = [
+            'data'  => \App\Http\Resources\ProductResource::collection($p->items()),
+            'total' => $p->total(),
         ];
+        $total += $p->total();
     }
 
+    if ($includeBrands) {
+        $b = $this->searchBrands($q, self::PREVIEW_LIMIT);
+        $brands = [
+            'data'  => \App\Http\Resources\BrandResource::collection($b->items()),
+            'total' => $b->total(),
+        ];
+        $total += $b->total();
+    }
+
+    if ($includeCreators) {
+        $c = $this->searchCreators($q, self::PREVIEW_LIMIT, $viewer);
+        $creators = [
+            'data'  => \App\Http\Resources\CreatorResource::collection($c->items()),
+            'total' => $c->total(),
+        ];
+        $total += $c->total();
+    }
+
+    return [
+        'products' => $products,
+        'brands'   => $brands,
+        'creators' => $creators,
+        'total'    => $total,
+    ];
+}
     // ============================================================
     // History
     // ============================================================
@@ -236,25 +229,53 @@ class SearchService
     // Helpers
     // ============================================================
 
-    protected function applyProductFilters($query, array $filters): void
-    {
-        $query
-            ->when(!empty($filters['brand_id']), fn ($q) => $q->where('brand_id', $filters['brand_id']))
-            ->when(!empty($filters['category_id']), fn ($q) => $q->where('category_id', $filters['category_id']))
-            ->when(!empty($filters['featured']), fn ($q) => $q->where('is_featured', true))
-            ->when(isset($filters['min_price']), function ($q) use ($filters) {
-                $q->whereRaw(
-                    'COALESCE(CASE WHEN discount_price > 0 AND discount_price < price THEN discount_price ELSE NULL END, price) >= ?',
-                    [(float) $filters['min_price']]
-                );
-            })
-            ->when(isset($filters['max_price']), function ($q) use ($filters) {
-                $q->whereRaw(
-                    'COALESCE(CASE WHEN discount_price > 0 AND discount_price < price THEN discount_price ELSE NULL END, price) <= ?',
-                    [(float) $filters['max_price']]
-                );
-            });
+   
+
+
+protected function applyProductFilters($query, array $filters): void
+{
+    // brand_id ممكن يكون slug أو id
+    $brandId = $filters['brand_id'] ?? null;
+    if (!empty($brandId)) {
+        $resolved = Brand::byKey((string) $brandId)->value('id');
+        if (!$resolved) {
+            $query->whereRaw('1 = 0');
+            return;
+        }
+        $brandId = $resolved;
     }
+
+    $query
+        ->when(!empty($brandId), fn ($q) => $q->where('brand_id', $brandId))
+        ->when(!empty($filters['category_id']), fn ($q) => $q->where('category_id', $filters['category_id']))
+        ->when(!empty($filters['featured']), fn ($q) => $q->where('is_featured', true))
+        ->when(isset($filters['min_price']), function ($q) use ($filters) {
+            $q->whereRaw(
+                'COALESCE(CASE WHEN discount_price > 0 AND discount_price < price THEN discount_price ELSE NULL END, price) >= ?',
+                [(float) $filters['min_price']]
+            );
+        })
+        ->when(isset($filters['max_price']), function ($q) use ($filters) {
+            $q->whereRaw(
+                'COALESCE(CASE WHEN discount_price > 0 AND discount_price < price THEN discount_price ELSE NULL END, price) <= ?',
+                [(float) $filters['max_price']]
+            );
+        });
+}
+    protected function followersSubquery()
+    {
+        return DB::table('influencer_follows')
+            ->selectRaw('count(*)')
+            ->whereColumn('influencer_id', 'users.id');
+    }
+
+    protected function followingSubquery()
+    {
+        return DB::table('influencer_follows')
+            ->selectRaw('count(*)')
+            ->whereColumn('user_id', 'users.id');
+    }
+
 
     protected function applyProductSort($query, string $q, string $sort): void
     {
