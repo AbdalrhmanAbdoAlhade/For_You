@@ -40,28 +40,31 @@ class ReviewController extends Controller
         return response()->json($this->reviews->summaryForProduct($product));
     }
 
-    /** GET /brands/{brand}/reviews */
-    public function brandIndex(Request $request, Brand $brand)
-    {
-        $filters = $request->only(['filter', 'rating']);
-        $perPage = min((int) $request->get('per_page', 10), 50);
-
-        $paginator = $this->reviews->listForBrand($brand, $filters, $perPage);
-
-        return ReviewResource::collection($paginator);
-    }
-
-    /** GET /brands/{brand}/reviews/summary */
-    public function brandSummary(Brand $brand)
-    {
-        return response()->json($this->reviews->summaryForBrand($brand));
-    }
-
-    /** GET /influencers/{user}/reviews  (أو users/{user}/reviews) */
-  public function userIndex(Request $request, User $user)
+  /** GET /brands/{key}/reviews  (slug أو id) */
+public function brandIndex(Request $request, string $key)
 {
-    // Only active influencers can have public review pages
-    abort_if($user->type !== 'influencer' || !$user->is_active, 404);
+    $brand = Brand::byKey($key)->firstOrFail();
+
+    $filters = $request->only(['filter', 'rating']);
+    $perPage = min((int) $request->get('per_page', 10), 50);
+
+    $paginator = $this->reviews->listForBrand($brand, $filters, $perPage);
+
+    return ReviewResource::collection($paginator);
+}
+
+/** GET /brands/{key}/reviews/summary */
+public function brandSummary(string $key)
+{
+    $brand = Brand::byKey($key)->firstOrFail();
+
+    return response()->json($this->reviews->summaryForBrand($brand));
+}
+
+/** GET /influencers/{key}/reviews  (slug أو id) */
+public function userIndex(Request $request, string $key)
+{
+    $user = User::influencers()->active()->byCreatorKey($key)->firstOrFail();
 
     $perPage = min((int) $request->get('per_page', 10), 50);
 

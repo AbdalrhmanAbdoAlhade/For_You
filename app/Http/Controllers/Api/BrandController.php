@@ -43,17 +43,17 @@ class BrandController extends Controller
         return $response;
     }
 
-    public function show($slug)
-    {
-        // البحث بالـ Slug حصراً لضمان عمل الـ SEO
-        $brand = Brand::where('slug', $slug)->where('is_active', 1)->firstOrFail();
-        
-        $brand->preview_images = PreviewImageService::getBrandPreviewImages($brand->id, $brand->logo);
-        
-        $viewer = request()->user();
-        $followed = $viewer ? $viewer->followedBrands()->pluck('brand_id')->toArray() : [];
-        $brand->is_following = $viewer ? in_array($brand->id, $followed) : null;
+   public function show(string $key)
+{
+    // slug الأول، والـ id fallback
+    $brand = Brand::active()->byKey($key)->firstOrFail();
 
-        return new BrandResource($brand);
-    }
+    $brand->preview_images = PreviewImageService::getBrandPreviewImages($brand->id, $brand->logo);
+
+    $viewer = request()->user();
+    $followed = $viewer ? $viewer->followedBrands()->pluck('brand_id')->toArray() : [];
+    $brand->is_following = $viewer ? in_array($brand->id, $followed) : null;
+
+    return new BrandResource($brand);
+}
 }

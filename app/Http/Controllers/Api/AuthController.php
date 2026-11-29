@@ -15,6 +15,7 @@ use App\Models\PasswordResetOtp;
 use App\Notifications\PasswordResetOtpNotification;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
+use App\Services\CreatorSlugService;
 
 class AuthController extends Controller
 {
@@ -95,7 +96,6 @@ public function me(Request $request)
 {
     $user = $request->user();
 
-    // withCount لتجنب N+1 (3 count queries بدل 3 + collection load)
     $user->loadCount([
         'ordersAsCustomer',
         'likedProducts',
@@ -104,7 +104,6 @@ public function me(Request $request)
 
     $base = $this->formatUserWithPermissions($user);
 
-    // إضافات بسيطة فوق الـ structure الموجودة (flat، بدون data wrapper)
     $base['stats'] = [
         'orders_count'    => (int) ($user->orders_as_customer_count ?? 0),
         'wishlist_count'  => (int) ($user->liked_products_count   ?? 0),
@@ -112,27 +111,21 @@ public function me(Request $request)
     ];
     $base['language_pref'] = $user->language ?? 'ar';
 
-    return response()->json($base);
-}
-    public function logout(Request $request)
-    {
-        $request->user()->currentAccessToken()->delete();
-        return response()->json(['message' => 'تم تسجيل الخروج']);
+    if ($user->type === 'influencer') {
+        $user->loadMissing('influencerProfile');
+        $base['slug']          = $user->influencerProfile?->handle;
+        $base['cover_image']   = $user->influencerProfile?->cover_image;
+        $base['instagram_url'] = $user->influencerProfile?->instagram_url;
     }
 
-    // ==================== حساب العميل ====================
+    return response()->json($base);
+}
 
-    /**
-     * تعديل البيانات. لو فيه avatar ابعت POST مع _method=PUT (multipart).
-     */
 public function updateProfile(Request $request)
 {
     $user = $request->user();
     $isInfluencer = $user->type === 'influencer';
 
-    // ==================================================================
-    // 1) منع غير المؤثرين من إرسال الحقول المخصصة للمؤثرين (422 صريح)
-    // ==================================================================
     if (!$isInfluencer) {
         $errors = [];
         if ($request->hasFile('cover_image') || $request->exists('cover_image')) {
@@ -141,14 +134,18 @@ public function updateProfile(Request $request)
         if ($request->exists('instagram_url')) {
             $errors['instagram_url'] = ['هذا الحقل متاح للمؤثرين فقط'];
         }
+        if ($request->exists('slug')) {
+            $errors['slug'] = ['هذا الحقل متاح للمؤثرين فقط'];
+        }
         if (!empty($errors)) {
             throw ValidationException::withMessages($errors);
         }
     }
 
-    // ==================================================================
-    // 2) قواعد التحقق — تُضاف حقول المؤثر فقط إن كان المستخدم مؤثرًا
-    // ==================================================================
+    if ($isInfluencer && $request->exists('slug')) {
+        $request->merge(['slug' => mb_strtolower(trim((string) $request->input('slug')))]);
+    }
+
     $rules = [
         'name'             => 'sometimes|string|max:255',
         'email'            => ['sometimes', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
@@ -160,13 +157,18 @@ public function updateProfile(Request $request)
     if ($isInfluencer) {
         $rules['cover_image']   = 'nullable|image|mimes:jpg,jpeg,png,webp|max:4096|dimensions:max_width=4000,max_height=4000';
         $rules['instagram_url'] = 'nullable|url|max:500';
+        $rules['slug']          = [
+            'sometimes', 'string', 'min:3', 'max:50',
+            'regex:' . CreatorSlugService::REGEX,
+            Rule::unique('influencer_profiles', 'handle')->ignore($user->id, 'user_id'),
+        ];
     }
 
-    $data = $request->validate($rules);
+    $data = $request->validate($rules, [
+        'slug.regex'  => 'الـ slug لازم يكون حروف إنجليزي صغيرة وأرقام وشرطات (مثال: hamada) ومينفعش أرقام بس',
+        'slug.unique' => 'الـ slug ده مستخدم قبل كده، اختار واحد تاني',
+    ]);
 
-    // ==================================================================
-    // 3) تغيير البريد — سياسة محفوظة بدون تغيير
-    // ==================================================================
     $emailChanged = isset($data['email']) && $data['email'] !== $user->email;
 
     if ($emailChanged) {
@@ -187,9 +189,6 @@ public function updateProfile(Request $request)
 
     unset($data['current_password']);
 
-    // ==================================================================
-    // 4) حقول البروفايل — instagram_url: null يمسح / عدم الإرسال يحفظ
-    // ==================================================================
     $profileData = [];
     $oldCover = null;
 
@@ -200,26 +199,24 @@ public function updateProfile(Request $request)
         if ($request->exists('instagram_url')) {
             $profileData['instagram_url'] = $data['instagram_url'] ?? null;
         }
+
+        if (!empty($data['slug'])) {
+            $profileData['handle'] = $data['slug'];
+        }
     }
 
-    // لا نمرر حقول البروفايل إلى users.fill()
-    unset($data['instagram_url'], $data['cover_image']);
+    unset($data['instagram_url'], $data['cover_image'], $data['slug']);
 
-    // ==================================================================
-    // 5) الرفع الآمن — نرفع الجديد أولاً، لا نحذف القديم قبل النجاح
-    // ==================================================================
     $oldAvatar = $user->avatar;
     $newAvatar = null;
     $newCover  = null;
 
     try {
-        // رفع الغلاف (للمؤثر فقط)
         if ($isInfluencer && $request->hasFile('cover_image')) {
             $newCover = $this->fileUploadService->upload($request->file('cover_image'), 'influencer-covers');
             $profileData['cover_image'] = $newCover;
         }
 
-        // رفع الأفاتار — آمن مثل cover (لا نحذف القديم الآن)
         if ($request->hasFile('avatar')) {
             $newAvatar = $this->fileUploadService->upload($request->file('avatar'), 'avatars');
             $data['avatar'] = $newAvatar;
@@ -227,7 +224,6 @@ public function updateProfile(Request $request)
             unset($data['avatar']);
         }
 
-        // حفظ كل شيء في transaction
         DB::transaction(function () use ($user, $data, $emailChanged, $profileData) {
             $user->fill($data);
 
@@ -245,7 +241,6 @@ public function updateProfile(Request $request)
             }
         });
     } catch (\Throwable $e) {
-        // فشل: نحذف الجديد فقط، لا نلمس القديم
         if ($newAvatar) {
             $this->fileUploadService->delete($newAvatar);
         }
@@ -255,9 +250,6 @@ public function updateProfile(Request $request)
         throw $e;
     }
 
-    // ==================================================================
-    // 6) نجاح: نحذف القديم فقط بعد نجاح الحفظ
-    // ==================================================================
     if ($newAvatar && $oldAvatar && $oldAvatar !== $newAvatar && !str_starts_with($oldAvatar, 'http')) {
         $this->fileUploadService->delete($oldAvatar);
     }
@@ -265,18 +257,22 @@ public function updateProfile(Request $request)
         $this->fileUploadService->delete($oldCover);
     }
 
-    // ==================================================================
-    // 7) الاستجابة
-    // ==================================================================
+    // الهوم بيعرض slug/cover_image في rail الستوريز
+    if ($isInfluencer && !empty($profileData)) {
+        HomeController::flush();
+    }
+
     $user->refresh();
     $payload = $user->toArray();
 
     if ($isInfluencer) {
         $user->loadMissing('influencerProfile');
+        $payload['slug']          = $user->influencerProfile?->handle;
         $payload['cover_image']   = $user->influencerProfile?->cover_image;
         $payload['instagram_url'] = $user->influencerProfile?->instagram_url;
         unset($payload['influencer_profile'], $payload['influencerProfile']);
     } else {
+        $payload['slug']          = null;
         $payload['cover_image']   = null;
         $payload['instagram_url'] = null;
     }

@@ -14,21 +14,21 @@ class BrandFollowController extends Controller
         protected BrandFollowService $follows
     ) {}
 
-    /** POST brands/{id}/follow */
-    public function follow(Request $request, int $id)
-    {
-        $brand = Brand::active()->findOrFail($id);
+  /** POST brands/{key}/follow */
+public function follow(Request $request, string $key)
+{
+    $brand = Brand::active()->byKey($key)->firstOrFail();
 
-        return response()->json($this->follows->follow($request->user(), $brand));
-    }
+    return response()->json($this->follows->follow($request->user(), $brand));
+}
 
-    /** DELETE brands/{id}/follow */
-    public function unfollow(Request $request, int $id)
-    {
-        $brand = Brand::findOrFail($id);
+/** DELETE brands/{key}/follow */
+public function unfollow(Request $request, string $key)
+{
+    $brand = Brand::byKey($key)->firstOrFail();
 
-        return response()->json($this->follows->unfollow($request->user(), $brand));
-    }
+    return response()->json($this->follows->unfollow($request->user(), $brand));
+}
 
   /** GET following/brands: كل البراندات اللي بتابعها */
 public function following(Request $request)

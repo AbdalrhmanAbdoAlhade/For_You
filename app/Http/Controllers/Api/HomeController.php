@@ -11,8 +11,10 @@ use App\Models\Category;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\InfluencerStoryService;
+use App\Services\PromotionalLinkService;
 use App\Services\RecommendationService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
 class HomeController extends Controller
@@ -35,7 +37,7 @@ class HomeController extends Controller
         Cache::forget(self::CACHE_KEY);
     }
 
-    public function index(): JsonResponse
+    public function index(Request $request): JsonResponse
     {
         $locale = app()->getLocale();
 
@@ -45,7 +47,42 @@ class HomeController extends Controller
             fn () => $this->payload()
         );
 
+        // المسجّل: stories بنسخة فيها seen_count الحقيقي (خارج الكاش)
+        if ($viewer = $request->user('sanctum')) {
+            $payload['stories'] = $this->storiesRailFor($viewer);
+        }
+
         return response()->json($payload);
+    }
+
+    /** Resource/Collection → array عادي بالكامل (من غير Objects في الكاش) */
+    protected function plain($resource): array
+    {
+        $decoded = json_decode(
+            $resource->toResponse(request())->getContent(),
+            true
+        );
+
+        return $decoded['data'] ?? (is_array($decoded) ? $decoded : []);
+    }
+
+    /** يحط ref / ref_url على المنتجات والمؤثرين (قراءة بس، من غير إنشاء لينكات) */
+    protected function withRefs($products)
+    {
+        app(PromotionalLinkService::class)->attachRefs($products);
+
+        return $products;
+    }
+
+    protected function storiesRailFor(User $viewer): array
+    {
+        try {
+            $stories = app(InfluencerStoryService::class)->discoverRail($viewer);
+            return $this->plain(StoryRailResource::collection($stories));
+        } catch (\Throwable $e) {
+            report($e);
+            return [];
+        }
     }
 
     /**
@@ -69,47 +106,53 @@ class HomeController extends Controller
                 'category_id' => $b->category_id,
             ])->values()->all(),
 
-            'categories'       => CategoryResource::collection($categories)->resolve(),
-            'featured'         => ProductResource::collection($this->base()->featured()->latest()->take(12)->get())->resolve(),
-            'new_arrivals'     => ProductResource::collection($this->base()->latest()->take(12)->get())->resolve(),
-            'offers'           => ProductResource::collection($this->offersQuery()->take(12)->get())->resolve(),
-            'influencer_picks' => ProductResource::collection(
-                $this->base()
-                    ->whereHas('influencers', function ($q) {
-                        $q->where('users.is_active', true)->where('influencer_product.is_active', true);
-                    })
-                    ->latest()
-                    ->take(12)
-                    ->get()
-            )->resolve(),
+            'categories'       => $this->plain(CategoryResource::collection($categories)),
+            'featured'         => $this->plain(ProductResource::collection(
+                $this->withRefs($this->base()->featured()->latest()->take(12)->get())
+            )),
+            'new_arrivals'     => $this->plain(ProductResource::collection(
+                $this->withRefs($this->base()->latest()->take(12)->get())
+            )),
+            'offers'           => $this->plain(ProductResource::collection(
+                $this->withRefs($this->offersQuery()->take(12)->get())
+            )),
+            'influencer_picks' => $this->plain(ProductResource::collection(
+                $this->withRefs(
+                    $this->base()
+                        ->whereHas('influencers', function ($q) {
+                            $q->where('users.is_active', true)->where('influencer_product.is_active', true);
+                        })
+                        ->latest()
+                        ->take(12)
+                        ->get()
+                )
+            )),
 
-            // جديد: rail القصص (نفس منطق StoryController::discover — للزائر)
-            'stories' => $this->storiesRail(),
-
-            // جديد: منتجات trending (global — مش personalized لضمان cache صح)
+            'stories'  => $this->storiesRail(),
             'trending' => $this->trendingProducts(),
         ];
     }
 
-    /** Rails القصص النشطة (discover logic للزائر — global) */
+    /** Rails القصص النشطة (discover logic للزائر، global) */
     protected function storiesRail(): array
     {
         try {
             $stories = app(InfluencerStoryService::class)->discoverRail(null);
-            return StoryRailResource::collection($stories)->resolve();
+            return $this->plain(StoryRailResource::collection($stories));
         } catch (\Throwable $e) {
             report($e);
             return [];
         }
     }
 
-    /** trending products (global, مش user-based) */
+    /** trending products (global، مش user-based) */
     protected function trendingProducts(): array
     {
         try {
             $result = app(RecommendationService::class)->trendingFor(null, self::TRENDING_LIMIT);
+
             return [
-                'products'       => ProductResource::collection($result['products'])->resolve(),
+                'products'       => $this->plain(ProductResource::collection($this->withRefs($result['products']))),
                 'based_on_likes' => (bool) ($result['based_on_likes'] ?? false),
             ];
         } catch (\Throwable $e) {
@@ -120,17 +163,23 @@ class HomeController extends Controller
 
     public function offers()
     {
-        return ProductResource::collection($this->offersQuery()->paginate(15));
+        $paginator = $this->offersQuery()->paginate(15);
+        $this->withRefs($paginator->getCollection());
+
+        return ProductResource::collection($paginator);
     }
 
     public function newArrivals()
     {
-        return ProductResource::collection($this->base()->latest()->paginate(15));
+        $paginator = $this->base()->latest()->paginate(15);
+        $this->withRefs($paginator->getCollection());
+
+        return ProductResource::collection($paginator);
     }
 
     protected function base()
     {
-        return Product::active()->inStock()->with('category');
+        return Product::active()->inStock()->with(['category', 'styledBy']);
     }
 
     protected function offersQuery()

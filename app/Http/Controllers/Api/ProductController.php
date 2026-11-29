@@ -8,6 +8,7 @@ use App\Http\Resources\ProductVariantResource;
 use App\Models\Product;
 use Illuminate\Http\Request;
 use App\Http\Resources\UserResource;
+use App\Services\PromotionalLinkService;
 
 class ProductController extends Controller
 {
@@ -23,7 +24,7 @@ class ProductController extends Controller
         );
     }
 
-  public function index(Request $request)
+ public function index(Request $request)
 {
     $filters = $request->validate([
         'search'      => 'nullable|string|max:100',
@@ -41,7 +42,7 @@ class ProductController extends Controller
 
     $products = Product::active()
         ->withCount('variants')
-        ->with(['category', 'styledBy'])   
+        ->with(['category', 'styledBy'])
         ->when($filters['category_id'] ?? null, fn ($q, $id) => $q->where('category_id', $id))
         ->when($filters['brand_id'] ?? null, fn ($q, $id) => $q->where('brand_id', $id))
         ->when($search, function ($q) use ($search) {
@@ -69,7 +70,6 @@ class ProductController extends Controller
             );
         });
 
-    // ترتيب
     $sort = $filters['sort'] ?? ($search ? 'best_match' : 'newest');
 
     match ($sort) {
@@ -88,7 +88,88 @@ class ProductController extends Controller
         default  => $products->latest(),
     };
 
-    return ProductResource::collection($products->paginate($perPage));
+    $paginator = $products->paginate($perPage);
+    app(PromotionalLinkService::class)->attachRefs($paginator->getCollection());
+
+    return ProductResource::collection($paginator);
+}
+
+public function show(Product $product, Request $request)
+{
+    $isStaff = $request->user()
+        && in_array($request->user()->type, ['admin', 'employee'], true);
+
+    abort_if(!$product->is_active && !$isStaff, 404);
+
+    $product->load([
+        'category',
+        'brand',
+        'styledBy',
+        'variants' => fn ($q) => $isStaff
+            ? $q->ordered()
+            : $q->active()->ordered(),
+    ])->loadCount('variants');
+
+    app(PromotionalLinkService::class)->attachRefs([$product]);
+
+    return new ProductResource($product);
+}
+
+/** GET /api/products/{id}/related — "Complete the look" */
+public function related(Request $request, Product $product)
+{
+    $data = $request->validate([
+        'limit' => 'nullable|integer|min:1|max:12',
+    ]);
+
+    $limit = (int) ($data['limit'] ?? 8);
+
+    if (!$product->brand_id && !$product->category_id) {
+        return ProductResource::collection(collect());
+    }
+
+    $query = Product::query()
+        ->active()
+        ->where('id', '!=', $product->id)
+        ->with(['category', 'styledBy'])
+        ->withCount('variants')
+        ->where(function ($q) use ($product) {
+            if ($product->brand_id) {
+                $q->orWhere('brand_id', $product->brand_id);
+            }
+            if ($product->category_id) {
+                $q->orWhere('category_id', $product->category_id);
+            }
+        });
+
+    if ($product->brand_id) {
+        $query->orderByRaw('CASE WHEN brand_id = ? THEN 0 ELSE 1 END', [$product->brand_id]);
+    }
+
+    $query->orderByDesc('rating_avg')
+          ->orderByDesc('reviews_count')
+          ->orderByDesc('id')
+          ->limit($limit);
+
+    $related = $query->get();
+    app(PromotionalLinkService::class)->attachRefs($related);
+
+    return ProductResource::collection($related);
+}
+
+public function featured()
+{
+    $products = Product::active()
+        ->featured()
+        ->withCount('variants')
+        ->with(['category', 'styledBy'])
+        ->latest()
+        ->take(12)
+        ->get();
+
+    app(PromotionalLinkService::class)->attachRefs($products);
+
+    return ProductResource::collection($products);
 }
 
 /** best_match: relevance scoring (نفس منطق SearchService) */
@@ -108,78 +189,4 @@ protected function applyBestMatchSort($query, string $q): void
 }
 
 
-public function show(Product $product, Request $request)
-{
-    $isStaff = $request->user()
-        && in_array($request->user()->type, ['admin', 'employee'], true);
-
-    // Public: inactive product = 404.
-    // Staff: allow inactive products.
-    abort_if(!$product->is_active && !$isStaff, 404);
-
-    $product->load([
-        'category',
-        'brand',
-        'styledBy',
-        'variants' => fn ($q) => $isStaff
-            ? $q->ordered()
-            : $q->active()->ordered(),
-    ])->loadCount('variants');
-
-    return new ProductResource($product);
-}
-
-
-  /** GET /api/products/{id}/related — "Complete the look" */
-public function related(Request $request, Product $product)
-{
-    $data = $request->validate([
-        'limit' => 'nullable|integer|min:1|max:12',
-    ]);
-
-    $limit = (int) ($data['limit'] ?? 8);
-
-    // لو مفيش brand ولا category → مفيش اقتراحات ممكنة
-    if (!$product->brand_id && !$product->category_id) {
-        return ProductResource::collection(collect());
-    }
-
-    $query = Product::query()
-        ->active()
-        ->where('id', '!=', $product->id)
-        ->with(['category', 'styledBy'])   
-        ->withCount('variants')
-        ->where(function ($q) use ($product) {
-            if ($product->brand_id) {
-                $q->orWhere('brand_id', $product->brand_id);
-            }
-            if ($product->category_id) {
-                $q->orWhere('category_id', $product->category_id);
-            }
-        });
-
-    // الأولوية: نفس البراند، بعدين التقييم، بعدين المراجعات
-    if ($product->brand_id) {
-        $query->orderByRaw('CASE WHEN brand_id = ? THEN 0 ELSE 1 END', [$product->brand_id]);
-    }
-
-    $query->orderByDesc('rating_avg')
-          ->orderByDesc('reviews_count')
-          ->orderByDesc('id')
-          ->limit($limit);
-
-    return ProductResource::collection($query->get());
-}
-    public function featured()
-    {
-        $products = Product::active()
-            ->featured()
-            ->withCount('variants')
-            ->with(['category', 'styledBy'])   
-            ->latest()
-            ->take(12)
-            ->get();
-
-        return ProductResource::collection($products);
-    }
 }

@@ -38,30 +38,37 @@ class StoryController extends Controller
         );
     }
 
-    /** GET influencers/{id}/stories: قصص مؤثر واحد بالترتيب (الأقدم أولًا) */
-    public function creator(Request $request, int $id)
-    {
-        $influencer = User::influencers()->active()->findOrFail($id);
-        $viewer     = $request->user('sanctum');
-
-        $stories = $this->stories->storiesFor($influencer, $viewer);
-
-        return StoryResource::collection($stories)->additional([
-            'influencer' => [
-                'id'           => $influencer->id,
-                'name'         => $influencer->name,
-                'avatar'       => $influencer->avatar,
-                'is_following' => $viewer ? $this->follows->isFollowing($viewer, $influencer->id) : null,
-            ],
-        ]);
-    }
-
-    /** GET stories/featured: كارت "Creator edit" في الهوم (من آخر قصة حيّة فيها منتجات متاحة) */
-  
-/** GET stories/featured: أفضل مؤثر حسب الطلبات المسلّمة آخر 7 أيام */
-public function featured()
+    /** GET influencers/{key}/stories: قصص مؤثر واحد بالترتيب (الأقدم أولًا) */
+public function creator(Request $request, string $key)
 {
-    $winner = $this->stories->discoverRail(null, 1)->first();
+    $influencer = User::influencers()
+        ->active()
+        ->byCreatorKey($key)
+        ->with('influencerProfile')
+        ->firstOrFail();
+
+    $viewer  = $request->user('sanctum');
+    $stories = $this->stories->storiesFor($influencer, $viewer);
+
+    return StoryResource::collection($stories)->additional([
+        'influencer' => [
+            'id'            => $influencer->id,
+            'name'          => $influencer->name,
+            'slug'          => $influencer->influencerProfile?->handle,
+            'avatar'        => $influencer->avatar,
+            'cover_image'   => $influencer->influencerProfile?->cover_image,
+            'is_following'  => $viewer ? $this->follows->isFollowing($viewer, $influencer->id) : null,
+            'stories_count' => $stories->count(),
+            'seen_count'    => $viewer ? $stories->where('is_seen', true)->count() : null,
+        ],
+    ]);
+}
+
+/** GET stories/featured: أفضل مؤثر حسب الطلبات المسلّمة آخر 7 أيام */
+public function featured(Request $request)
+{
+    $viewer = $request->user('sanctum');
+    $winner = $this->stories->discoverRail($viewer, 1)->first();
 
     if (!$winner) {
         return response()->json(['data' => null]);
@@ -72,11 +79,16 @@ public function featured()
     return response()->json([
         'data' => [
             'id'                => (int) $winner->id,
+            'slug'              => $winner->influencerProfile?->handle,
             'name'              => (string) $winner->name,
             'avatar'            => $winner->avatar,
             'cover_image'       => $winner->influencerProfile?->cover_image,
             'instagram_url'     => $winner->influencerProfile?->instagram_url,
             'conversions_count' => (int) ($winner->weekly_delivered_orders_count ?? 0),
+            'stories_count'     => (int) $winner->stories_count,
+            'seen_count'        => $winner->seen_count,
+            'has_stories'       => (bool) $winner->has_stories,
+            'has_unseen'        => (bool) $winner->has_unseen,
         ],
     ]);
 }

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\InfluencerResource;
 use App\Models\Brand;
 use App\Models\User;
+use App\Services\InfluencerStoryService;
 use App\Services\PreviewImageService;
 use Illuminate\Http\Request;
 
@@ -13,36 +14,39 @@ class StoreInfluencerController extends Controller
 {
     public function index(Request $request)
     {
+        $viewer  = $request->user('sanctum');
+        $stories = app(InfluencerStoryService::class);
+
         $query = User::where('type', 'influencer')
-            ->where('is_active', 1);
+            ->where('is_active', 1)
+            ->with('influencerProfile');
 
         if ($request->has('brand_id')) {
-            $brandIdParam = $request->brand_id;
-
-            $brand = Brand::where('slug', $brandIdParam)
-                ->orWhere('id', $brandIdParam)
-                ->first();
+            $brand = Brand::byKey((string) $request->brand_id)->first();
 
             if (!$brand) {
                 return InfluencerResource::collection(collect([]));
             }
 
             $influencers = $query
-                ->whereHas('brands', function ($q) use ($brand) {
-                    $q->where('brand_id', $brand->id);
-                })
-                ->with([
-                    'influencerProducts' => function ($q) use ($brand) {
-                        $q->where('products.brand_id', $brand->id)
-                            ->where('products.is_active', true)
-                            ->wherePivot('is_active', true)
-                            ->with('category')
-                            ->withCount('variants')
-                            ->latest('products.created_at')
-                            ->orderByDesc('products.id');
-                    },
-                ])
-                ->get();
+    ->whereHas('brands', function ($q) use ($brand) {
+        $q->where('brand_id', $brand->id);
+    })
+    ->with([
+        'influencerProducts' => function ($q) use ($brand) {
+            $q->where('products.brand_id', $brand->id)
+                ->where('products.is_active', true)
+                ->wherePivot('is_active', true)
+                ->with(['category', 'styledBy'])
+                ->withCount('variants')
+                ->latest('products.created_at')
+                ->orderByDesc('products.id');
+        },
+    ])
+    ->get();
+
+$links = app(\App\Services\PromotionalLinkService::class);
+$influencers->each(fn ($inf) => $links->attachRefs($inf->influencerProducts, $inf, true));
 
             $influencers->each(function ($influencer) use ($brand) {
                 $influencer->preview_images =
@@ -53,11 +57,14 @@ class StoreInfluencerController extends Controller
                     );
             });
 
+            $stories->attachStoryCounts($influencers, $viewer);
+
             return InfluencerResource::collection($influencers);
         }
 
-        $influencers = $query->paginate(20);
+        $paginator = $query->paginate(20);
+        $stories->attachStoryCounts($paginator->getCollection(), $viewer);
 
-        return InfluencerResource::collection($influencers);
+        return InfluencerResource::collection($paginator);
     }
 }

@@ -14,13 +14,16 @@ use App\Models\InfluencerCommission;
 use App\Models\Order;
 use Illuminate\Support\Facades\DB;
 use App\Services\FileUploadService;
+use App\Services\CreatorSlugService;
+use Illuminate\Validation\Rule;
 
 class InfluencerController extends Controller
 {
-    public function __construct(
+public function __construct(
     protected PromotionalLinkService $linkService,
     protected WalletService $walletService,
-    protected FileUploadService $fileUploadService
+    protected FileUploadService $fileUploadService,
+    protected CreatorSlugService $slugs
 ) {}
 
   public function index(Request $request)
@@ -61,13 +64,14 @@ class InfluencerController extends Controller
                 ->where('is_active', true)
                 ->whereNotNull('commission_percentage'),
         ])
-        ->when($request->search, function ($q) use ($request) {
-            $q->where(function ($q) use ($request) {
-                $q->where('name', 'like', "%{$request->search}%")
-                  ->orWhere('email', 'like', "%{$request->search}%")
-                  ->orWhere('phone', 'like', "%{$request->search}%");
-            });
-        })
+       ->when($request->search, function ($q) use ($request) {
+          $q->where(function ($q) use ($request) {
+              $q->where('name', 'like', "%{$request->search}%")
+                ->orWhere('email', 'like', "%{$request->search}%")
+                ->orWhere('phone', 'like', "%{$request->search}%")
+                ->orWhereHas('influencerProfile', fn ($p) => $p->where('handle', 'like', "%{$request->search}%"));
+          });
+      })
         ->when($request->is_active !== null, fn ($q) => $q->where('is_active', $request->boolean('is_active')))
         ->latest()
         ->paginate(20);
@@ -83,6 +87,7 @@ class InfluencerController extends Controller
         $inf->setAttribute('avg_commission_rate', round((float) ($inf->avg_commission_rate ?? 0), 2));
 
         // الحقول الجديدة — من البروفايل المحمّل مسبقًا (لا N+1)
+      $inf->setAttribute('slug', $inf->influencerProfile?->handle);
         $inf->setAttribute('cover_image', $inf->influencerProfile?->cover_image);
         $inf->setAttribute('instagram_url', $inf->influencerProfile?->instagram_url);
 
@@ -140,8 +145,12 @@ protected function stats($since30d): array
     ];
 }
 
-    public function store(Request $request)
+   public function store(Request $request)
 {
+    if ($request->filled('slug')) {
+        $request->merge(['slug' => mb_strtolower(trim((string) $request->input('slug')))]);
+    }
+
     $data = $request->validate([
         'name'          => 'required|string|max:255',
         'email'         => 'required|email|unique:users,email',
@@ -151,15 +160,24 @@ protected function stats($since30d): array
         'avatar'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
         'cover_image'   => 'nullable|image|mimes:jpg,jpeg,png,webp|max:4096|dimensions:max_width=4000,max_height=4000',
         'instagram_url' => 'nullable|url|max:500',
+        'slug'          => [
+            'nullable', 'string', 'min:3', 'max:50',
+            'regex:' . CreatorSlugService::REGEX,
+            Rule::unique('influencer_profiles', 'handle'),
+        ],
+    ], [
+        'slug.regex'  => 'الـ slug لازم يكون حروف إنجليزي صغيرة وأرقام وشرطات (مثال: hamada) ومينفعش أرقام بس',
+        'slug.unique' => 'الـ slug ده مستخدم قبل كده',
     ]);
 
-    // نستخرج حقول البروفايل من بيانات الفاليديشن (لا تخص users table)
     $profileData = [];
     if (array_key_exists('instagram_url', $data)) {
         $profileData['instagram_url'] = $data['instagram_url'];
         unset($data['instagram_url']);
     }
-    unset($data['cover_image']); // يُعالج من خلال الملف
+
+    $slug = $data['slug'] ?? null;
+    unset($data['slug'], $data['cover_image']);
 
     $avatar = null;
     $cover  = null;
@@ -177,28 +195,26 @@ protected function stats($since30d): array
             $profileData['cover_image'] = $cover;
         }
 
-        $influencer = DB::transaction(function () use ($data, $profileData) {
+        $influencer = DB::transaction(function () use ($data, $profileData, $slug) {
             $inf = User::create([
                 ...$data,
                 'password' => Hash::make($data['password']),
                 'type'     => 'influencer',
             ]);
 
-            if (!empty($profileData)) {
-                $inf->influencerProfile()->create($profileData);
-            }
+            $profileData['handle'] = $slug ?: $this->slugs->generate($inf->name, $inf->id);
+
+            $inf->influencerProfile()->create($profileData);
 
             return $inf;
         });
     } catch (\Throwable $e) {
-        // rollback للملفات الجديدة فقط
         $this->fileUploadService->delete($avatar);
         $this->fileUploadService->delete($cover);
 
         throw $e;
     }
 
-    // إنشاء محفظة تلقائيًا (سلوك سابق، خارج الـ transaction)
     $this->walletService->getOrCreateWallet($influencer->id);
 
     AuditLog::record('influencer.created', $influencer, ['email' => $influencer->email]);
@@ -207,6 +223,7 @@ protected function stats($since30d): array
 
     $payload = $influencer->toArray();
     unset($payload['influencer_profile'], $payload['influencerProfile']);
+    $payload['slug']          = $influencer->influencerProfile?->handle;
     $payload['cover_image']   = $influencer->influencerProfile?->cover_image;
     $payload['instagram_url'] = $influencer->influencerProfile?->instagram_url;
 
@@ -250,16 +267,20 @@ public function show(User $influencer)
         'orders_count' => (int) ($last30->orders_count ?? 0),
         'revenue'      => round((float) ($last30->revenue ?? 0), 2),
     ];
-
+$payload['slug'] = $influencer->influencerProfile?->handle;
     $payload['cover_image']   = $influencer->influencerProfile?->cover_image;
     $payload['instagram_url'] = $influencer->influencerProfile?->instagram_url;
 
     return response()->json($payload);
 }
 
-   public function update(Request $request, User $influencer)
+  public function update(Request $request, User $influencer)
 {
     abort_if($influencer->type !== 'influencer', 404);
+
+    if ($request->filled('slug')) {
+        $request->merge(['slug' => mb_strtolower(trim((string) $request->input('slug')))]);
+    }
 
     $data = $request->validate([
         'name'          => 'sometimes|string|max:255',
@@ -270,6 +291,14 @@ public function show(User $influencer)
         'avatar'        => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
         'cover_image'   => 'nullable|image|mimes:jpg,jpeg,png,webp|max:4096|dimensions:max_width=4000,max_height=4000',
         'instagram_url' => 'nullable|url|max:500',
+        'slug'          => [
+            'sometimes', 'string', 'min:3', 'max:50',
+            'regex:' . CreatorSlugService::REGEX,
+            Rule::unique('influencer_profiles', 'handle')->ignore($influencer->id, 'user_id'),
+        ],
+    ], [
+        'slug.regex'  => 'الـ slug لازم يكون حروف إنجليزي صغيرة وأرقام وشرطات (مثال: hamada) ومينفعش أرقام بس',
+        'slug.unique' => 'الـ slug ده مستخدم قبل كده',
     ]);
 
     if (!empty($data['password'])) {
@@ -278,16 +307,20 @@ public function show(User $influencer)
         unset($data['password']);
     }
 
-    // استخراج حقول البروفايل
+    $influencer->loadMissing('influencerProfile');
+
     $profileData = [];
     if (array_key_exists('instagram_url', $data)) {
         $profileData['instagram_url'] = $data['instagram_url'];
         unset($data['instagram_url']);
     }
-    unset($data['cover_image']);
 
-    // نحمّل البروفايل الحالي مسبقًا (نحتاجه للقيم القديمة للحذف بعد النجاح)
-    $influencer->loadMissing('influencerProfile');
+    if (!empty($data['slug'])) {
+        $profileData['handle'] = $data['slug'];
+    } elseif (empty($influencer->influencerProfile?->handle)) {
+        $profileData['handle'] = $this->slugs->generate($data['name'] ?? $influencer->name, $influencer->id);
+    }
+    unset($data['slug'], $data['cover_image']);
 
     $oldAvatar = $influencer->avatar;
     $oldCover  = $influencer->influencerProfile?->cover_image;
@@ -321,7 +354,6 @@ public function show(User $influencer)
             }
         });
     } catch (\Throwable $e) {
-        // rollback للملفات الجديدة فقط
         if ($newAvatar) {
             $this->fileUploadService->delete($newAvatar);
         }
@@ -332,7 +364,6 @@ public function show(User $influencer)
         throw $e;
     }
 
-    // بعد نجاح الحفظ: نحذف الملفات القديمة فقط
     if ($newAvatar) {
         $this->fileUploadService->delete($oldAvatar);
     }
@@ -345,12 +376,12 @@ public function show(User $influencer)
         'is_active' => $influencer->is_active,
     ]);
 
-    // تفعيل/تعطيل المؤثر بيغيّر influencer_picks في الرئيسية
     HomeController::flush();
 
     $influencer = $influencer->fresh(['influencerProfile']);
     $payload = $influencer->toArray();
     unset($payload['influencer_profile'], $payload['influencerProfile']);
+    $payload['slug']          = $influencer->influencerProfile?->handle;
     $payload['cover_image']   = $influencer->influencerProfile?->cover_image;
     $payload['instagram_url'] = $influencer->influencerProfile?->instagram_url;
 

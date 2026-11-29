@@ -34,7 +34,7 @@ class SearchController extends Controller
         $type = $data['type'] ?? 'all';
         $filters = collect($data)->except(['q', 'type'])->filter(fn ($v) => $v !== null)->all();
 
-        $result = $this->search->searchAll($q, $filters, $type);
+        $result = $this->search->searchAll($q, $filters, $type, $request->user('sanctum'));
 
         // نسجّل البحث
         $this->search->record($q, $request->user(), $type, $result['total']);
@@ -111,7 +111,7 @@ class SearchController extends Controller
         ]);
 
         $q = trim($data['q']);
-        $paginator = $this->search->searchCreators($q, (int) ($data['per_page'] ?? 15));
+       $paginator = $this->search->searchCreators($q, (int) ($data['per_page'] ?? 15), $request->user('sanctum'));
         $this->search->record($q, $request->user(), 'creators', $paginator->total());
 
         return response()->json([

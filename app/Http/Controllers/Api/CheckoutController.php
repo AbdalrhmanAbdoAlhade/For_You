@@ -21,14 +21,16 @@ class CheckoutController extends Controller
         protected CartService $cartService
     ) {}
 
-    /** يحسب الإجمالي والشحن والخصم من غير ما ينشئ طلب */
-    public function quote(Request $request)
+   /** يحسب الإجمالي والشحن والخصم من غير ما ينشئ طلب */
+public function quote(Request $request)
 {
     $data = $request->validate([
         'address_id'      => 'nullable|integer',
         'coupon_code'     => 'nullable|string|max:50',
         'city'            => 'nullable|string|max:100',
         'ref'             => 'nullable|string|max:32',
+        'refs'            => 'nullable|array|max:20',
+        'refs.*'          => 'string|max:32',
         'shipping_method' => 'nullable|string|in:' . implode(',', array_keys(config('store.shipping.methods', []))),
         'payment_method'  => 'nullable|string|in:' . implode(',', config('store.payment_methods')),
     ]);
@@ -49,12 +51,13 @@ class CheckoutController extends Controller
     try {
         $quote = $this->orderService->quote($request->user(), $data);
 
-        if (!empty($data['ref'])) {
-            $quote['ref_applied'] = $this->orderService->isRefApplicable(
-                $request->user(),
-                $data['ref'],
-                $data['items']
-            );
+        $refs = $this->orderService->normalizeRefs($data['ref'] ?? null, $data['refs'] ?? []);
+
+        if ($refs !== []) {
+            $applied = $this->orderService->appliedRefs($request->user(), $refs, $data['items']);
+
+            $quote['applied_refs'] = $applied;
+            $quote['ref_applied']  = collect($applied)->contains('applied', true);
         }
 
         return response()->json($quote);
@@ -63,8 +66,8 @@ class CheckoutController extends Controller
     }
 }
 
-       /** ينشئ الطلب من السلة ويفضيها — محمي ضد التكرار */
-  public function store(Request $request)
+/** ينشئ الطلب من السلة ويفضيها — محمي ضد التكرار */
+public function store(Request $request)
 {
     $data = $request->validate([
         'address_id'       => 'nullable|integer',
@@ -73,7 +76,7 @@ class CheckoutController extends Controller
         'customer_email'   => 'nullable|email',
         'shipping_address' => 'required_without:address_id|nullable|string',
         'city'             => 'nullable|string|max:100',
-       'country'          => 'nullable|string|max:100',
+        'country'          => 'nullable|string|max:100',
         'governorate'      => 'nullable|string|max:100',
         'street_address'   => 'nullable|string|max:500',
         'building'         => 'nullable|string|max:100',
@@ -84,58 +87,56 @@ class CheckoutController extends Controller
         'notes'            => 'nullable|string',
         'coupon_code'      => 'nullable|string|max:50',
         'ref'              => 'nullable|string|max:32',
-      
+        'refs'             => 'nullable|array|max:20',
+        'refs.*'           => 'string|max:32',
         'payment_method'   => 'nullable|string|in:' . implode(',', config('store.payment_methods')),
         'shipping_method'  => 'nullable|string|in:' . implode(',', array_keys(config('store.shipping.methods', []))),
     ]);
 
-        if (!empty($data['address_id'])) {
-    $address = $request->user()
-        ->addresses()
-        ->findOrFail($data['address_id']);
+    if (!empty($data['address_id'])) {
+        $address = $request->user()
+            ->addresses()
+            ->findOrFail($data['address_id']);
 
-    $data['customer_name']    = $address->recipient_name;
-    $data['customer_phone']   = $address->phone;
-    $data['shipping_address'] = $address->address_line;
-    $data['city']             = $address->city;
-    $data['country']          = $address->country;
+        $data['customer_name']    = $address->recipient_name;
+        $data['customer_phone']   = $address->phone;
+        $data['shipping_address'] = $address->address_line;
+        $data['city']             = $address->city;
+        $data['country']          = $address->country;
 
-    $data['governorate']    = $address->governorate;
-    $data['street_address'] = $address->street_address;
-    $data['building']       = $address->building;
-    $data['floor']          = $address->floor;
-    $data['apartment']      = $address->apartment;
-    $data['latitude']       = $address->latitude;
-    $data['longitude']      = $address->longitude;
-}
-
-        // طبقة 1: Idempotency-Key (اختياري هنا، لأن قفل السلة بيحمي حتى من غيره)
-        return $this->idempotent($request, 'checkout', function () use ($request, $data) {
-            try {
-                // طبقة 2: قفل السلة جوه الترانزاكشن
-                $order = DB::transaction(function () use ($request, $data) {
-                    $data['items'] = $this->lockedCartItems($request);
-
-                    if (empty($data['items'])) {
-                        throw new \DomainException('السلة فارغة');
-                    }
-
-                    $order = $this->orderService->createOrder($request->user(), $data);
-                    $this->cartService->clear($request->user());
-
-                    return $order;
-                });
-            } catch (\DomainException $e) {
-                return response()->json(['message' => $e->getMessage()], 422);
-            }
-
-            $payload = (new OrderResource($order))->resolve($request)
-                + ['ref_applied' => $order->promotional_link_id !== null];
-
-            return response()->json($payload, 201);
-        });
+        $data['governorate']    = $address->governorate;
+        $data['street_address'] = $address->street_address;
+        $data['building']       = $address->building;
+        $data['floor']          = $address->floor;
+        $data['apartment']      = $address->apartment;
+        $data['latitude']       = $address->latitude;
+        $data['longitude']      = $address->longitude;
     }
 
+    return $this->idempotent($request, 'checkout', function () use ($request, $data) {
+        try {
+            $order = DB::transaction(function () use ($request, $data) {
+                $data['items'] = $this->lockedCartItems($request);
+
+                if (empty($data['items'])) {
+                    throw new \DomainException('السلة فارغة');
+                }
+
+                $order = $this->orderService->createOrder($request->user(), $data);
+                $this->cartService->clear($request->user());
+
+                return $order;
+            });
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        $payload = (new OrderResource($order))->resolve($request)
+            + ['ref_applied' => $order->promotional_link_id !== null];
+
+        return response()->json($payload, 201);
+    });
+}
     /**
      * قراءة السلة مع قفل الصف — تتنادى جوه Transaction فقط.
      * ترتيب الأقفال هنا: Cart → items → (بعدين createOrder بيقفل Products).
