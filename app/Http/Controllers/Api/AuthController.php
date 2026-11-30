@@ -114,6 +114,7 @@ public function me(Request $request)
     if ($user->type === 'influencer') {
         $user->loadMissing('influencerProfile');
         $base['slug']          = $user->influencerProfile?->handle;
+        $base['specialty']     = $user->influencerProfile?->specialty;
         $base['cover_image']   = $user->influencerProfile?->cover_image;
         $base['instagram_url'] = $user->influencerProfile?->instagram_url;
     }
@@ -137,6 +138,9 @@ public function updateProfile(Request $request)
         if ($request->exists('slug')) {
             $errors['slug'] = ['هذا الحقل متاح للمؤثرين فقط'];
         }
+        if ($request->exists('specialty')) {
+            $errors['specialty'] = ['هذا الحقل متاح للمؤثرين فقط'];
+        }
         if (!empty($errors)) {
             throw ValidationException::withMessages($errors);
         }
@@ -144,6 +148,12 @@ public function updateProfile(Request $request)
 
     if ($isInfluencer && $request->exists('slug')) {
         $request->merge(['slug' => mb_strtolower(trim((string) $request->input('slug')))]);
+    }
+
+    // التخصص: trim + lowercase، والفاضي يتحول null (يمسح التخصص)
+    if ($isInfluencer && $request->exists('specialty')) {
+        $specialty = mb_strtolower(trim((string) $request->input('specialty')));
+        $request->merge(['specialty' => $specialty === '' ? null : $specialty]);
     }
 
     $rules = [
@@ -157,6 +167,7 @@ public function updateProfile(Request $request)
     if ($isInfluencer) {
         $rules['cover_image']   = 'nullable|image|mimes:jpg,jpeg,png,webp|max:4096|dimensions:max_width=4000,max_height=4000';
         $rules['instagram_url'] = 'nullable|url|max:500';
+        $rules['specialty']     = 'nullable|string|max:50';
         $rules['slug']          = [
             'sometimes', 'string', 'min:3', 'max:50',
             'regex:' . CreatorSlugService::REGEX,
@@ -200,12 +211,16 @@ public function updateProfile(Request $request)
             $profileData['instagram_url'] = $data['instagram_url'] ?? null;
         }
 
+        if ($request->exists('specialty')) {
+            $profileData['specialty'] = $data['specialty'] ?? null;
+        }
+
         if (!empty($data['slug'])) {
             $profileData['handle'] = $data['slug'];
         }
     }
 
-    unset($data['instagram_url'], $data['cover_image'], $data['slug']);
+    unset($data['instagram_url'], $data['cover_image'], $data['slug'], $data['specialty']);
 
     $oldAvatar = $user->avatar;
     $newAvatar = null;
@@ -257,7 +272,7 @@ public function updateProfile(Request $request)
         $this->fileUploadService->delete($oldCover);
     }
 
-    // الهوم بيعرض slug/cover_image في rail الستوريز
+    // الهوم بيعرض slug/cover_image/specialty في rail الستوريز
     if ($isInfluencer && !empty($profileData)) {
         HomeController::flush();
     }
@@ -268,18 +283,19 @@ public function updateProfile(Request $request)
     if ($isInfluencer) {
         $user->loadMissing('influencerProfile');
         $payload['slug']          = $user->influencerProfile?->handle;
+        $payload['specialty']     = $user->influencerProfile?->specialty;
         $payload['cover_image']   = $user->influencerProfile?->cover_image;
         $payload['instagram_url'] = $user->influencerProfile?->instagram_url;
         unset($payload['influencer_profile'], $payload['influencerProfile']);
     } else {
         $payload['slug']          = null;
+        $payload['specialty']     = null;
         $payload['cover_image']   = null;
         $payload['instagram_url'] = null;
     }
 
     return response()->json($payload);
 }
-
     public function changePassword(Request $request)
     {
         $user = $request->user();

@@ -94,15 +94,18 @@ public function featured(Request $request)
 }
 
 
-    /** POST stories/{id}/view (auth): تسجيل مشاهدة (مرة واحدة لكل مستخدم) */
-    public function view(Request $request, int $id)
-    {
-        $story = InfluencerStory::visible()->findOrFail($id);
+  /** POST stories/{id}/view (auth): يسجّل المشاهدة (مرة واحدة لكل مستخدم) ويرجّع القصة كاملة */
+public function view(Request $request, int $id)
+{
+    $story = InfluencerStory::visible()->findOrFail($id);
 
-        $this->stories->markViewed($story, $request->user());
+    $this->stories->markViewed($story, $request->user());
 
-        return response()->noContent();
-    }
+    $story->load(['influencer', 'storyProducts.product', 'storyProducts.promotionalLink']);
+    $story->setAttribute('is_seen', true);
+
+    return new \App\Http\Resources\StoryResource($story);
+}
 
     /** POST stories/{id}/like (auth) */
     public function like(Request $request, int $id)

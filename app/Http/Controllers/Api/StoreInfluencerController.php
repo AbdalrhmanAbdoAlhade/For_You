@@ -12,6 +12,11 @@ use Illuminate\Http\Request;
 
 class StoreInfluencerController extends Controller
 {
+    /**
+     * GET /api/influencers
+     *   ?specialty=fashion   فلتر بالتخصص
+     *   ?brand_id=aurora-fry  مؤثرو البراند (id أو slug) مع منتجاتهم
+     */
     public function index(Request $request)
     {
         $viewer  = $request->user('sanctum');
@@ -21,6 +26,12 @@ class StoreInfluencerController extends Controller
             ->where('is_active', 1)
             ->with('influencerProfile');
 
+        if ($request->filled('specialty')) {
+            $specialty = mb_strtolower(trim((string) $request->specialty));
+
+            $query->whereHas('influencerProfile', fn ($q) => $q->where('specialty', $specialty));
+        }
+
         if ($request->has('brand_id')) {
             $brand = Brand::byKey((string) $request->brand_id)->first();
 
@@ -29,24 +40,24 @@ class StoreInfluencerController extends Controller
             }
 
             $influencers = $query
-    ->whereHas('brands', function ($q) use ($brand) {
-        $q->where('brand_id', $brand->id);
-    })
-    ->with([
-        'influencerProducts' => function ($q) use ($brand) {
-            $q->where('products.brand_id', $brand->id)
-                ->where('products.is_active', true)
-                ->wherePivot('is_active', true)
-                ->with(['category', 'styledBy'])
-                ->withCount('variants')
-                ->latest('products.created_at')
-                ->orderByDesc('products.id');
-        },
-    ])
-    ->get();
+                ->whereHas('brands', function ($q) use ($brand) {
+                    $q->where('brand_id', $brand->id);
+                })
+                ->with([
+                    'influencerProducts' => function ($q) use ($brand) {
+                        $q->where('products.brand_id', $brand->id)
+                            ->where('products.is_active', true)
+                            ->wherePivot('is_active', true)
+                            ->with(['category', 'styledBy'])
+                            ->withCount('variants')
+                            ->latest('products.created_at')
+                            ->orderByDesc('products.id');
+                    },
+                ])
+                ->get();
 
-$links = app(\App\Services\PromotionalLinkService::class);
-$influencers->each(fn ($inf) => $links->attachRefs($inf->influencerProducts, $inf, true));
+            $links = app(\App\Services\PromotionalLinkService::class);
+            $influencers->each(fn ($inf) => $links->attachRefs($inf->influencerProducts, $inf, true));
 
             $influencers->each(function ($influencer) use ($brand) {
                 $influencer->preview_images =

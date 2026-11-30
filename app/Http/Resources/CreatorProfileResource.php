@@ -24,6 +24,7 @@ class CreatorProfileResource extends JsonResource
             'name'          => $this->name,
             'avatar'        => $this->avatar,
             'handle'        => $profile?->handle,
+            'specialty'     => $profile?->specialty,
             'bio'           => $profile?->bio,
             'social_links'  => $profile?->social_links ?? [],
             'cover_image'   => $profile?->cover_image,

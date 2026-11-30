@@ -21,6 +21,7 @@ class InfluencerResource extends JsonResource
             'id'             => $this->id,
             'name'           => $this->name,
             'slug'           => $profile?->handle,
+            'specialty'      => $profile?->specialty,
             'avatar'         => $this->avatar ?? null,
             'cover_image'    => $profile?->cover_image,
             'type'           => $this->type,
