@@ -239,6 +239,7 @@ Route::get('influencers/{key}', [CreatorProfileController::class, 'show']);
 
 Route::get('influencers/{key}/picks', [CreatorProfileController::class, 'picks']);
 
+Route::get('influencers/{key}/products', [CreatorProfileController::class, 'picks']);
 
 // Creator products
 
