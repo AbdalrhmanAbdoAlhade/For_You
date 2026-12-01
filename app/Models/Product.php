@@ -48,6 +48,24 @@ class Product extends Model
           'variants_count' => 'integer',
     ];
 
+    /**
+     * Support both numeric product IDs and product slugs in route binding.
+     * Numeric values resolve by ID first, then fall back to slug.
+     */
+    public function resolveRouteBinding($value, $field = null)
+    {
+        if ($field !== null) {
+            return parent::resolveRouteBinding($value, $field);
+        }
+
+        if (is_numeric((string) $value)) {
+            return static::query()->whereKey($value)->first()
+                ?? static::query()->where('slug', (string) $value)->first();
+        }
+
+        return static::query()->where('slug', (string) $value)->first();
+    }
+
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
