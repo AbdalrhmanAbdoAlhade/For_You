@@ -76,7 +76,14 @@ public function register(Request $request)
         'token' => $token,
     ], 201);
 }
+    /** POST /api/auth/logout */
+    public function logout(Request $request)
+    {
+        // نمسح التوكن الحالي بس (الجهاز ده)، وباقي الأجهزة تفضل شغالة
+        $request->user()->currentAccessToken()?->delete();
 
+        return response()->json(['message' => 'تم تسجيل الخروج']);
+    }
   /** PATCH /api/auth/language */
 public function updateLanguage(Request $request)
 {

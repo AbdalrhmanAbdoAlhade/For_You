@@ -9,6 +9,7 @@ use App\Models\Product;
 use Illuminate\Http\Request;
 use App\Http\Resources\UserResource;
 use App\Services\PromotionalLinkService;
+use App\Models\Brand;
 
 class ProductController extends Controller
 {
@@ -24,7 +25,7 @@ class ProductController extends Controller
         );
     }
 
- public function index(Request $request)
+  public function index(Request $request)
 {
     $filters = $request->validate([
         'search'      => 'nullable|string|max:100',
@@ -91,7 +92,38 @@ class ProductController extends Controller
     $paginator = $products->paginate($perPage);
     app(PromotionalLinkService::class)->attachRefs($paginator->getCollection());
 
-    return ProductResource::collection($paginator);
+    $response = ProductResource::collection($paginator);
+
+    // إحصائيات البراند (لما الفلتر brand_id يكون موجود)
+    if (!empty($filters['brand_id'])) {
+        $viewerId = $request->user('sanctum')?->id;
+
+        $brand = Brand::query()
+            ->withCount([
+                'followers',
+                'products as products_count' => fn ($q) => $q->where('is_active', true),
+            ])
+            ->when($viewerId, fn ($q) => $q->withExists([
+                'followers as is_following' => fn ($f) => $f->where('brand_follows.user_id', $viewerId),
+            ]))
+            ->find($filters['brand_id']);
+
+        if ($brand) {
+            $response->additional([
+                'brand' => [
+                    'id'              => $brand->id,
+                    'slug'            => $brand->slug,
+                    'followers_count' => (int) $brand->followers_count,
+                    'is_following'    => (bool) ($brand->is_following ?? false),
+                    'rating_avg'      => (float) ($brand->rating_avg ?? 0),
+                    'reviews_count'   => (int) ($brand->reviews_count ?? 0),
+                    'products_count'  => (int) $brand->products_count,
+                ],
+            ]);
+        }
+    }
+
+    return $response;
 }
 
 public function show(Product $product, Request $request)

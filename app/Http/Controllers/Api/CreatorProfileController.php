@@ -23,6 +23,7 @@ class CreatorProfileController extends Controller
     ) {}
 
     /** GET /api/influencers/{key}  (slug أو id) */
+       /** GET /api/influencers/{key}  (slug أو id) */
     public function show(Request $request, string $key)
     {
         $viewer = $request->user('sanctum');
@@ -54,8 +55,10 @@ class CreatorProfileController extends Controller
             ->selectRaw('COUNT(*) as cnt, COALESCE(AVG(rating), 0) as avg')
             ->first();
 
+        $followersCount = (int) ($followCounts[$influencer->id] ?? 0);
+
         $influencer->stats = [
-            'followers_count' => (int) ($followCounts[$influencer->id] ?? 0),
+            'followers_count' => $followersCount,
             'following_count' => (int) $influencer->following()->count(),
             'picks_count'     => (int) $influencer->picks_count,
             'products_count'  => (int) $influencer->picks_count,
@@ -63,9 +66,11 @@ class CreatorProfileController extends Controller
             'reviews_avg'     => round((float) ($reviewsAgg->avg ?? 0), 2),
         ];
 
+        // نفس الشكل اللي في اللستة: على مستوى الـ root
+        $influencer->followers_count = $followersCount;
         $influencer->is_following = $viewer
             ? $this->follows->isFollowing($viewer, $influencer->id)
-            : null;
+            : false;
 
         $this->stories->attachStoryCounts([$influencer], $viewer);
 

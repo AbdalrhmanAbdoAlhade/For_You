@@ -42,7 +42,8 @@ class CreatorProfileResource extends JsonResource
                 'reviews_avg'     => (float) ($stats['reviews_avg'] ?? 0),
             ],
 
-            'is_following' => $this->is_following ?? null,
+            'is_following'    => (bool) ($this->is_following ?? false),
+            'followers_count' => (int) ($stats['followers_count'] ?? 0),
 
             'brands' => $this->relationLoaded('brands')
                 ? BrandResource::collection($this->brands)

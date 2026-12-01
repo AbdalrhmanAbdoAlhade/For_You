@@ -17,14 +17,21 @@ class StoreInfluencerController extends Controller
      *   ?specialty=fashion   فلتر بالتخصص
      *   ?brand_id=aurora-fry  مؤثرو البراند (id أو slug) مع منتجاتهم
      */
-    public function index(Request $request)
+       public function index(Request $request)
     {
         $viewer  = $request->user('sanctum');
         $stories = app(InfluencerStoryService::class);
 
         $query = User::where('type', 'influencer')
             ->where('is_active', 1)
-            ->with('influencerProfile');
+            ->with('influencerProfile')
+            ->withCount('followers');
+
+        if ($viewer) {
+            $query->withExists([
+                'followers as is_following' => fn ($q) => $q->where('influencer_follows.user_id', $viewer->id),
+            ]);
+        }
 
         if ($request->filled('specialty')) {
             $specialty = mb_strtolower(trim((string) $request->specialty));
