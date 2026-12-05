@@ -36,6 +36,14 @@ class ReviewResource extends JsonResource
                 'id'     => $this->product->id,
                 'name'   => $this->product->localized('name'),
                 'images' => $this->product->images,
+
+                // null لو المنتج ملوش براند أو البراند ممسوح
+                'brand'  => $this->product->brand ? [
+                    'id'   => $this->product->brand->id,
+                    'name' => $this->product->brand->localized('name'),
+                    'slug' => $this->product->brand->slug,
+                    'logo' => $this->product->brand->logo,
+                ] : null,
             ]),
         ];
     }
