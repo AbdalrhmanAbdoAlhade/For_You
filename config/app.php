@@ -14,7 +14,7 @@ return [
     */
 
     'name' => env('APP_NAME', 'Laravel'),
-    'frontend_url' => env('FRONTEND_URL', 'https://yourstore.com'),
+    'frontend_url' => env('FRONTEND_URL', 'https://foryousite.vercel.app'),
     /*
     |--------------------------------------------------------------------------
     | Application Environment

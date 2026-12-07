@@ -5,12 +5,19 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_filter([
-        env('FRONTEND_URL', 'https://for-you-market-admin.vercel.app'),
+    'allowed_origins' => array_values(array_filter([
+        env('FRONTEND_URL'),
         env('ADMIN_URL'),
-    ]),
+        'https://foryousite.vercel.app',
+        'https://for-you-market-admin.vercel.app',
+        'http://localhost:3000',
+        'http://localhost:5173',
+    ])),
 
-    'allowed_origins_patterns' => [],
+    // preview deployments على Vercel
+    'allowed_origins_patterns' => [
+        '#^https://foryousite[a-z0-9-]*\.vercel\.app$#',
+    ],
 
     'allowed_headers' => ['*'],
 
@@ -18,5 +25,6 @@ return [
 
     'max_age' => 0,
 
-    'supports_credentials' => true,
+    // الـ API بالتوكن (Bearer) مش كوكيز، فمش محتاجين credentials
+    'supports_credentials' => false,
 ];
