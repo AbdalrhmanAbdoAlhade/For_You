@@ -65,6 +65,12 @@ class Brand extends Model
     {
         return $query->where('is_active', true);
     }
+  	
+  	    /** البراندات اللي المؤثر عمل ترويج لمنتج واحد منها على الأقل */
+    public function scopePromotedBy($query, int $influencerId)
+    {
+        return $query->whereHas('products', fn ($q) => $q->active()->promotedBy($influencerId));
+    }
   /** slug الأول، ولو الـ key أرقام يدوّر كمان بالـ id (fallback) */
 public function scopeByKey($query, string $key)
 {
