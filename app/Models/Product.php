@@ -48,6 +48,7 @@ class Product extends Model
           'variants_count' => 'integer',
     ];
 
+  
     /**
      * Support both numeric product IDs and product slugs in route binding.
      * Numeric values resolve by ID first, then fall back to slug.
@@ -182,6 +183,40 @@ public function resolvePrice(?ProductVariant $variant = null): array
     public function scopeActive($query)
     {
         return $query->where('is_active', true);
+    }
+  
+  	    /**
+     * المنتجات اللي المؤثر عملها ترويج:
+     * مربوطة بيه (ربط شغال) + عليها لينك شغال غير منتهي أو جوه ستوري لسه شغالة.
+     */
+    public function scopePromotedBy($query, int $influencerId)
+    {
+        return $query
+            ->whereExists(function ($sub) use ($influencerId) {
+                $sub->selectRaw('1')
+                    ->from('influencer_product as ip')
+                    ->whereColumn('ip.product_id', 'products.id')
+                    ->where('ip.influencer_id', $influencerId)
+                    ->where('ip.is_active', true);
+            })
+            ->where(function ($q) use ($influencerId) {
+                $q->whereExists(function ($sub) use ($influencerId) {
+                    $sub->selectRaw('1')
+                        ->from('promotional_links as pl')
+                        ->whereColumn('pl.product_id', 'products.id')
+                        ->where('pl.influencer_id', $influencerId)
+                        ->where('pl.is_active', true)
+                        ->where(fn ($w) => $w->whereNull('pl.expires_at')->orWhere('pl.expires_at', '>', now()));
+                })->orWhereExists(function ($sub) use ($influencerId) {
+                    $sub->selectRaw('1')
+                        ->from('influencer_story_products as isp')
+                        ->join('influencer_stories as s', 's.id', '=', 'isp.story_id')
+                        ->whereColumn('isp.product_id', 'products.id')
+                        ->where('s.influencer_id', $influencerId)
+                        ->where('s.is_active', true)
+                        ->where('s.expires_at', '>', now());
+                });
+            });
     }
 
     public function scopeFeatured($query)
