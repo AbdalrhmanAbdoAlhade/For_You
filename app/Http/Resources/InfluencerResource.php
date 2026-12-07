@@ -29,6 +29,7 @@ class InfluencerResource extends JsonResource
             'is_following'    => (bool) ($this->is_following ?? false),
             'followers_count' => (int) ($this->followers_count ?? 0),
             ...$this->storyCounts(),
+          'picks_count'     => (int) ($this->picks_count ?? 0),
             'preview_images'  => $this->preview_images ?? [],
             'picks' => ProductResource::collection(
                 $this->whenLoaded('influencerProducts')

@@ -40,7 +40,7 @@ class ReviewController extends Controller
         return response()->json($this->reviews->summaryForProduct($product));
     }
 
-  /** GET /brands/{key}/reviews  (slug أو id) */
+/** GET /brands/{key}/reviews  (slug أو id) */
 public function brandIndex(Request $request, string $key)
 {
     $brand = Brand::byKey($key)->firstOrFail();
@@ -50,9 +50,12 @@ public function brandIndex(Request $request, string $key)
 
     $paginator = $this->reviews->listForBrand($brand, $filters, $perPage);
 
-    return ReviewResource::collection($paginator);
+    return ReviewResource::collection($paginator)->additional([
+        // الملخص بيتحسب على كل تقييمات البراند، مش بيتأثر بفلتر filter/rating
+        'summary' => $this->reviews->summaryForBrand($brand),
+    ]);
 }
-
+  
 /** GET /brands/{key}/reviews/summary */
 public function brandSummary(string $key)
 {

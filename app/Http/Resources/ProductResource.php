@@ -43,7 +43,8 @@ class ProductResource extends JsonResource
             'is_active'         => $this->when($isStaff, $this->is_active),
             'category'          => new CategoryResource($this->whenLoaded('category')),
             'brand'             => $showBrand ? new BrandResource($brand) : null,
-            'likes_count'       => $this->whenCounted('likers'),
+                        'likes_count'       => $this->whenCounted('likers'),
+            'is_favorite'       => $this->when(array_key_exists('is_favorite', $attrs), fn () => (bool) $attrs['is_favorite']),
 
             // خاصة بالـ endpoints اللي بتتحدد فيها مؤثر (picks / products / brand picks)
             'ref'               => $this->when(array_key_exists('ref', $attrs), fn () => $attrs['ref']),

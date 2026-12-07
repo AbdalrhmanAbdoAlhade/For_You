@@ -14,11 +14,13 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\DB;
+use App\Services\VariantService;
 
 class ProductController extends Controller
 {
-    public function __construct(
-        protected FileUploadService $fileUploadService
+        public function __construct(
+        protected FileUploadService $fileUploadService,
+        protected VariantService $variants,
     ) {}
 
     public function index(Request $request)
@@ -40,7 +42,7 @@ class ProductController extends Controller
         return response()->json($products);
     }
 
-    public function store(Request $request)
+        public function store(Request $request)
     {
         $data = $request->validate([
             'category_id'          => 'required|exists:categories,id',
@@ -54,12 +56,13 @@ class ProductController extends Controller
             'slug'                 => ['nullable', 'string', 'max:255', 'alpha_dash', Rule::unique('products', 'slug')],
             'price'                => 'required|numeric|min:0.01',
             'discount_price'       => 'nullable|numeric|gt:0',
-            'stock'                => 'required|integer|min:0',
+            'stock'                => 'required_without:variants|nullable|integer|min:0',
             'sku'                  => 'nullable|string|unique:products,sku',
             'images'               => 'nullable|array',
             'images.*'             => 'image|mimes:jpg,jpeg,png,webp|max:2048|dimensions:max_width=4096,max_height=4096',
             'is_featured'          => 'boolean',
             'is_active'            => 'boolean',
+            ...$this->variantRules(),
         ]);
 
         // الخصم لازم يكون أقل من السعر
@@ -72,6 +75,11 @@ class ProductController extends Controller
                 'discount_price' => 'سعر الخصم يجب أن يكون أكبر من صفر وأقل من السعر الأساسي.',
             ]);
         }
+
+        $variantRows = $this->extractVariants($data, (float) $data['price']);
+
+        // الـ stock بيتحسب من الـ variants بعد إنشائها
+        $data['stock'] = $variantRows !== null ? 0 : ($data['stock'] ?? 0);
 
         $data['slug'] = !empty($data['slug'])
             ? Str::slug($data['slug'])
@@ -88,7 +96,15 @@ class ProductController extends Controller
                 $data['images'] = $uploaded;
             }
 
-            $product = Product::create($data);
+            $product = DB::transaction(function () use ($data, $variantRows) {
+                $product = Product::create($data);
+
+                if (!empty($variantRows)) {
+                    $this->syncVariants($product, $variantRows);
+                }
+
+                return $product;
+            });
         } catch (UniqueConstraintViolationException $e) {
             foreach ($uploaded as $path) {
                 $this->fileUploadService->delete($path);
@@ -109,16 +125,21 @@ class ProductController extends Controller
         HomeController::flush();
 
         return new ProductResource(
-            $product->load('category')->loadCount('variants')
+            $product->fresh()->load(['category', 'variants'])->loadCount('variants')
         );
     }
 
-    public function update(Request $request, Product $product)
+       public function update(Request $request, Product $product)
     {
-        // لو المنتج عنده variants، الـ stock بيتحسب من الـ variants — امنع التعديل اليدوي
-        if ($request->filled('stock') && $product->variants()->exists()) {
+        // لو المنتج عنده variants، الـ stock بيتحسب من الـ variants، امنع التعديل اليدوي
+        // (إلا لو الـ variants نفسها مبعوتة في نفس الريكوست)
+        if (
+            !$request->has('variants')
+            && $request->filled('stock')
+            && $product->variants()->exists()
+        ) {
             throw ValidationException::withMessages([
-                'stock' => __('المنتج عنده variants — عدّل مخزون الـ variant نفسه، الـ stock هنا محسوب تلقائياً'),
+                'stock' => __('المنتج عنده variants، عدّل مخزون الـ variant نفسه، الـ stock هنا محسوب تلقائياً'),
             ]);
         }
 
@@ -142,6 +163,7 @@ class ProductController extends Controller
             'remove_images.*'      => 'string',
             'is_featured'          => 'boolean',
             'is_active'            => 'boolean',
+            ...$this->variantRules(),
         ]);
 
         // مقارنة الخصم بالسعر الفعّال (الجديد لو اتبعت، أو القديم)
@@ -155,6 +177,13 @@ class ProductController extends Controller
             throw ValidationException::withMessages([
                 'discount_price' => 'سعر الخصم يجب أن يكون أكبر من صفر وأقل من السعر الأساسي.',
             ]);
+        }
+
+        $variantRows = $this->extractVariants($data, $effectivePrice);
+
+        // مع الـ variants الـ stock محسوب تلقائياً
+        if ($variantRows !== null) {
+            unset($data['stock']);
         }
 
         /*
@@ -187,7 +216,14 @@ class ProductController extends Controller
         }
 
         try {
-            $product->update($data);
+            DB::transaction(function () use ($product, $data, $variantRows) {
+                $product->update($data);
+
+                // null = الـ variants ما اتبعتتش، سيبها زي ما هي
+                if ($variantRows !== null) {
+                    $this->syncVariants($product, $variantRows);
+                }
+            });
         } catch (UniqueConstraintViolationException $e) {
             foreach ($uploaded as $path) {
                 $this->fileUploadService->delete($path);
@@ -215,14 +251,6 @@ class ProductController extends Controller
         return new ProductResource(
             $product->fresh()->load(['category', 'variants'])->loadCount('variants')
         );
-    }
-
-    public function show(Product $product)
-    {
-        $product->load(['category', 'influencers', 'variants'])
-            ->loadCount('variants');
-
-        return new ProductResource($product);
     }
 
    
@@ -309,5 +337,132 @@ public function destroy(Product $product)
         }
 
         return $slug;
+    }
+  
+  
+      /** قواعد الـ variants المشتركة بين store و update */
+    protected function variantRules(): array
+    {
+        return [
+            'variants'                  => 'nullable|array',
+            'variants.*.id'             => 'nullable|integer',
+            'variants.*.size'           => 'nullable|string|max:50',
+            'variants.*.color'          => 'nullable|string|max:50',
+            'variants.*.color_hex'      => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'variants.*.quantity'       => 'required|integer|min:0',
+            'variants.*.price'          => 'nullable|numeric|min:0.01',
+            'variants.*.discount_price' => 'nullable|numeric|gt:0',
+            'variants.*.sort_order'     => 'nullable|integer|min:0|max:65535',
+        ];
+    }
+
+    /**
+     * يشيل variants من الـ $data ويتحقق منها.
+     * بيرجع null لو الـ variants ما اتبعتتش (يعني: ما تلمسهاش).
+     */
+    protected function extractVariants(array &$data, float $productPrice): ?array
+    {
+        if (!array_key_exists('variants', $data) || !is_array($data['variants'])) {
+            unset($data['variants']);
+            return null;
+        }
+
+        $rows = array_values($data['variants']);
+        unset($data['variants']);
+
+        $seen = [];
+
+        foreach ($rows as $i => $row) {
+            // منع تكرار نفس المقاس + اللون (MySQL case-insensitive)
+            $key = mb_strtolower(trim((string) ($row['size'] ?? ''))) . '|' . mb_strtolower(trim((string) ($row['color'] ?? '')));
+
+            if (isset($seen[$key])) {
+                throw ValidationException::withMessages([
+                    "variants.$i.size" => __('نفس تركيبة المقاس/اللون مكررة في الطلب'),
+                ]);
+            }
+            $seen[$key] = true;
+
+            // الخصم لازم يكون أقل من سعر الـ variant (أو سعر المنتج لو الـ variant من غير سعر)
+            $discount = $row['discount_price'] ?? null;
+
+            if ($discount !== null) {
+                $base = isset($row['price']) ? (float) $row['price'] : $productPrice;
+
+                if ((float) $discount >= $base) {
+                    throw ValidationException::withMessages([
+                        "variants.$i.discount_price" => 'سعر الخصم يجب أن يكون أقل من سعر الـ variant.',
+                    ]);
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * مزامنة الـ variants بالـ id: موجود يتعدّل، من غير id يتضاف، غايب يتمسح.
+     * الغايب اللي عليه طلبات سابقة بيتعطّل بدل المسح.
+     * لازم تتنادى جوه DB::transaction.
+     */
+    protected function syncVariants(Product $product, array $rows): void
+    {
+        $locked = Product::whereKey($product->id)->lockForUpdate()->firstOrFail();
+
+        $existing = $locked->variants()->lockForUpdate()->get()->keyBy('id');
+
+        // التأكد إن كل id تابع للمنتج ده
+        $keptIds = [];
+
+        foreach ($rows as $i => $row) {
+            $id = $row['id'] ?? null;
+
+            if ($id !== null) {
+                if (!$existing->has((int) $id)) {
+                    throw ValidationException::withMessages([
+                        "variants.$i.id" => __('الـ variant ده مش تابع للمنتج'),
+                    ]);
+                }
+
+                $keptIds[] = (int) $id;
+            }
+        }
+
+        try {
+            // 1) مسح/تعطيل الغايب أولاً (عشان ما يحصلش تعارض في combination_key)
+            foreach ($existing->except($keptIds) as $variant) {
+                if ($variant->orderItems()->exists()) {
+                    $variant->update(['is_active' => false]);
+                } else {
+                    $variant->cartItems()->delete();
+                    $variant->delete();
+                }
+            }
+
+            // 2) تعديل وإضافة
+            foreach ($rows as $i => $row) {
+                $attrs = [
+                    'size'           => $row['size'] ?? null,
+                    'color'          => $row['color'] ?? null,
+                    'color_hex'      => $row['color_hex'] ?? null,
+                    'stock'          => (int) $row['quantity'],
+                    'price'          => $row['price'] ?? null,
+                    'discount_price' => $row['discount_price'] ?? null,
+                    'sort_order'     => $row['sort_order'] ?? $i,
+                ];
+
+                if (!empty($row['id'])) {
+                    $existing[(int) $row['id']]->update($attrs);
+                } else {
+                    $locked->variants()->create($attrs + ['is_active' => true]);
+                }
+            }
+        } catch (UniqueConstraintViolationException $e) {
+            throw ValidationException::withMessages([
+                'variants' => __('نفس تركيبة المقاس/اللون موجودة بالفعل'),
+            ]);
+        }
+
+        $this->variants->syncProductStock($locked);
     }
 }

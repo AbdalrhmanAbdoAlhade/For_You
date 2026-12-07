@@ -17,17 +17,36 @@ class RecommendationController extends Controller
      * GET products/trending: "Trending for you".
      * based_on_likes = true يعني اعرض "Based on your likes"، وإلا اعرض "Trending now".
      */
-    public function trending(Request $request)
-    {
-        $request->validate(['limit' => 'nullable|integer|min:1|max:50']);
+public function trending(Request $request)
+{
+    $request->validate(['limit' => 'nullable|integer|min:1|max:50']);
 
-        $result = $this->recommendations->trendingFor(
-            $request->user('sanctum'),
-            (int) $request->query('limit', 12)
-        );
+    $viewer = $request->user('sanctum');
 
-        return ProductResource::collection($result['products'])->additional([
-            'based_on_likes' => $result['based_on_likes'],
-        ]);
-    }
+    $result = $this->recommendations->trendingFor(
+        $viewer,
+        (int) $request->query('limit', 12)
+    );
+
+    $this->markFavorites($result['products'], $viewer);
+
+    return ProductResource::collection($result['products'])->additional([
+        'based_on_likes' => $result['based_on_likes'],
+    ]);
+}
+
+/** يحط is_favorite على كل منتج بـ query واحدة (false للزائر) */
+protected function markFavorites($products, $viewer): void
+{
+    $likedIds = $viewer && $products->isNotEmpty()
+        ? \Illuminate\Support\Facades\DB::table('product_likes')
+            ->where('user_id', $viewer->id)
+            ->whereIn('product_id', $products->pluck('id')->all())
+            ->pluck('product_id')
+            ->map(fn ($id) => (int) $id)
+            ->all()
+        : [];
+
+    $products->each(fn ($p) => $p->setAttribute('is_favorite', in_array($p->id, $likedIds, true)));
+}
 }

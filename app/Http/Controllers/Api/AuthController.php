@@ -23,16 +23,17 @@ class AuthController extends Controller
         protected FileUploadService $fileUploadService
     ) {}
 
-    public function login(Request $request)
+ public function login(Request $request)
 {
     $data = $request->validate([
-        'email'    => 'required|string|email|max:255',
-        'password' => 'required|string',
+        'email'     => 'required|string|email|max:255',
+        'password'  => 'required|string',
+        'fcm_token' => 'nullable|string|max:191',
+        'platform'  => 'nullable|in:ios,android,web',
     ]);
 
     $user = User::where('email', $data['email'])->first();
 
-    // مستخدم Google/Apple من غير باسورد مينفعش يدخل بالباسورد
     if (!$user || !$user->password || !Hash::check($data['password'], $user->password)) {
         throw ValidationException::withMessages([
             'email' => ['بيانات الدخول غير صحيحة'],
@@ -43,31 +44,55 @@ class AuthController extends Controller
         return response()->json(['message' => 'الحساب موقوف'], 403);
     }
 
+    if (!empty($data['fcm_token'])) {
+        \App\Models\DeviceToken::updateOrCreate( // ← إصلاح #3
+            ['token' => $data['fcm_token']],
+            [
+                'user_id'      => $user->id,
+                'platform'     => $data['platform'] ?? 'android',
+                'last_used_at' => now(),
+            ]
+        );
+    }
+
     $token = $user->createToken('mobile')->plainTextToken;
 
-    // نرجع الـ user مع الـ roles + permissions
     return response()->json([
         'user'  => $this->formatUserWithPermissions($user),
         'token' => $token,
     ]);
 }
-
+  
 public function register(Request $request)
 {
     $data = $request->validate([
-        'name'     => 'required|string|max:255',
-        'email'    => 'required|email|unique:users,email',
-        'phone'    => 'nullable|string|unique:users,phone',
-        'password' => 'required|string|min:8|confirmed',
+        'name'      => 'required|string|max:255',
+        'email'     => 'required|email|unique:users,email',
+        'phone'     => 'nullable|string|unique:users,phone',
+        'password'  => 'required|string|min:8|confirmed',
+        'fcm_token' => 'nullable|string|max:191',
+        'platform'  => 'nullable|in:ios,android,web',
     ]);
 
     $user = User::create([
-        'name'     => $data['name'],
-        'email'    => $data['email'],
-        'phone'    => $data['phone'] ?? null,
-        'password' => $data['password'],
-        'type'     => 'customer',
+        'name'      => $data['name'],
+        'email'     => $data['email'],
+        'phone'     => $data['phone'] ?? null,
+        'password'  => $data['password'],
+        'type'      => 'customer',
+        'is_active' => true,                    // ← إصلاح #1
     ]);
+
+    if (!empty($data['fcm_token'])) {
+        \App\Models\DeviceToken::updateOrCreate( // ← إصلاح #2
+            ['token' => $data['fcm_token']],
+            [
+                'user_id'      => $user->id,
+                'platform'     => $data['platform'] ?? 'android',
+                'last_used_at' => now(),
+            ]
+        );
+    }
 
     $token = $user->createToken('mobile')->plainTextToken;
 
@@ -76,11 +101,23 @@ public function register(Request $request)
         'token' => $token,
     ], 201);
 }
-    /** POST /api/auth/logout */
+  
+      /** POST /api/auth/logout */
     public function logout(Request $request)
     {
-        // نمسح التوكن الحالي بس (الجهاز ده)، وباقي الأجهزة تفضل شغالة
+        $data = $request->validate([
+            'fcm_token' => 'nullable|string|max:191',
+        ]);
+
+        // امسح التوكن الحالي للـ API
         $request->user()->currentAccessToken()?->delete();
+
+        // امسح جهاز المستخدم ده (لو بعته)
+        if (!empty($data['fcm_token'])) {
+            $request->user()->deviceTokens()
+                ->where('token', $data['fcm_token'])
+                ->delete();
+        }
 
         return response()->json(['message' => 'تم تسجيل الخروج']);
     }

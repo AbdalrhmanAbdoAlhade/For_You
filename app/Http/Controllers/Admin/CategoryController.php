@@ -33,110 +33,100 @@ class CategoryController extends Controller
         return response()->json($categories);
     }
 
-    public function store(Request $request)
-    {
-        $data = $request->validate([
-            'name'           => 'required|string|max:255',
-            'name_en'        => 'nullable|string|max:255',
-            'description'    => 'nullable|string',
-            'description_en' => 'nullable|string',
-            'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-            'parent_id'      => 'nullable|exists:categories,id',
-            'sort_order'     => 'nullable|integer',
-            'is_active'      => 'boolean',
-        ]);
+  public function store(Request $request)
+{
+    $data = $request->validate([
+        'name'           => 'required|string|max:255',
+        'name_en'        => 'nullable|string|max:255',
+        'slug'           => 'nullable|string|max:255',
+        'description'    => 'nullable|string',
+        'description_en' => 'nullable|string',
+        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'parent_id'      => 'nullable|exists:categories,id',
+        'sort_order'     => 'nullable|integer',
+        'is_active'      => 'boolean',
+    ]);
 
-        $data['slug'] = Str::slug($data['name']);
+    // لو الـ slug مبعوت نستخدمه، غير كده نولده من الاسم
+    $data['slug'] = $this->generateUniqueSlug($data['slug'] ?? $data['name']);
 
-        // منع slug فاضي (أسماء عربية فقط مثلاً)
-        if ($data['slug'] === '') {
-            $data['slug'] = 'cat-' . Str::random(8);
-        }
+    // العمود NOT NULL فمينفعش يتبعت null
+    $data['sort_order'] = $data['sort_order'] ?? 0;
 
-        // تفرد الـ slug
-        $base = $data['slug'];
-        $i = 1;
-        while (Category::withTrashed()->where('slug', $data['slug'])->exists()) {
-            $data['slug'] = $base . '-' . $i++;
-        }
-
-        if ($request->hasFile('image')) {
-            $data['image'] = $this->fileUploadService->upload(
-                $request->file('image'),
-                'categories'
-            );
-        }
-
-        $category = Category::create($data);
-
-        AuditLog::record('category.created', $category, ['name' => $category->name]);
-        HomeController::flush();
-
-        return new CategoryResource($category);
+    if ($request->hasFile('image')) {
+        $data['image'] = $this->fileUploadService->upload(
+            $request->file('image'),
+            'categories'
+        );
     }
 
+    $category = Category::create($data);
+
+    AuditLog::record('category.created', $category, ['name' => $category->name]);
+    HomeController::flush();
+
+    return new CategoryResource($category);
+}
     public function show(Category $category)
     {
         return response()->json($category->load('parent', 'children', 'products'));
     }
 
-    public function update(Request $request, Category $category)
-    {
-        $data = $request->validate([
-            'name'           => 'sometimes|string|max:255',
-            'name_en'        => 'nullable|string|max:255',
-            'description'    => 'nullable|string',
-            'description_en' => 'nullable|string',
-            'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
-            'parent_id'      => [
-                'nullable',
-                'exists:categories,id',
-                Rule::notIn([$category->id]),
-            ],
-            'sort_order'     => 'nullable|integer',
-            'is_active'      => 'boolean',
-        ]);
+   public function update(Request $request, Category $category)
+{
+    $data = $request->validate([
+        'name'           => 'sometimes|string|max:255',
+        'name_en'        => 'nullable|string|max:255',
+        'slug'           => 'nullable|string|max:255',
+        'description'    => 'nullable|string',
+        'description_en' => 'nullable|string',
+        'image'          => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        'parent_id'      => [
+            'nullable',
+            'exists:categories,id',
+            Rule::notIn([$category->id]),
+        ],
+        'sort_order'     => 'nullable|integer',
+        'is_active'      => 'boolean',
+    ]);
 
-        // منع دورة في الشجرة (A→B→A)
-        if (!empty($data['parent_id'])) {
-            $this->assertNoCycle($category->id, (int) $data['parent_id']);
-        }
-
-        if (isset($data['name'])) {
-            $data['slug'] = Str::slug($data['name']);
-            if ($data['slug'] === '') {
-                $data['slug'] = 'cat-' . Str::random(8);
-            }
-
-            $base = $data['slug'];
-            $i = 1;
-            while (
-                Category::withTrashed()
-                    ->where('slug', $data['slug'])
-                    ->where('id', '!=', $category->id)
-                    ->exists()
-            ) {
-                $data['slug'] = $base . '-' . $i++;
-            }
-        }
-
-        if ($request->hasFile('image')) {
-            $this->fileUploadService->delete($category->image);
-            $data['image'] = $this->fileUploadService->upload(
-                $request->file('image'),
-                'categories'
-            );
-        } else {
-            unset($data['image']);
-        }
-
-        $category->update($data);
-
-        AuditLog::record('category.updated', $category, ['name' => $category->name]);
-        HomeController::flush();
-
-        return response()->json($category->fresh('parent'));
+    // منع دورة في الشجرة (A→B→A)
+    if (!empty($data['parent_id'])) {
+        $this->assertNoCycle($category->id, (int) $data['parent_id']);
     }
+
+    if (!empty($data['slug'])) {
+        // slug مبعوت يدوي
+        $data['slug'] = $this->generateUniqueSlug($data['slug'], $category->id);
+    } elseif (isset($data['name']) && $data['name'] !== $category->name) {
+        // الاسم اتغير فعلاً
+        $data['slug'] = $this->generateUniqueSlug($data['name'], $category->id);
+    } else {
+        // سيب القديم زي ما هو
+        unset($data['slug']);
+    }
+
+    if (array_key_exists('sort_order', $data) && $data['sort_order'] === null) {
+        unset($data['sort_order']);
+    }
+
+    if ($request->hasFile('image')) {
+        $this->fileUploadService->delete($category->image);
+        $data['image'] = $this->fileUploadService->upload(
+            $request->file('image'),
+            'categories'
+        );
+    } else {
+        unset($data['image']);
+    }
+
+    $category->update($data);
+
+    AuditLog::record('category.updated', $category, ['name' => $category->name]);
+    HomeController::flush();
+
+    return response()->json($category->fresh('parent'));
+}
 
     public function destroy(Category $category)
     {
@@ -160,6 +150,30 @@ class CategoryController extends Controller
 
         return response()->json(['message' => 'تم حذف القسم بنجاح']);
     }
+  
+  protected function generateUniqueSlug(string $value, ?int $ignoreId = null): string
+{
+    // نسيب مساحة للرقم اللي ممكن يتضاف في الآخر
+    $base = Str::limit(Str::slug($value), 240, '');
+
+    if ($base === '') {
+        $base = 'cat-' . Str::lower(Str::random(8));
+    }
+
+    $slug = $base;
+    $i = 1;
+
+    while (
+        Category::withTrashed()
+            ->where('slug', $slug)
+            ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+            ->exists()
+    ) {
+        $slug = $base . '-' . $i++;
+    }
+
+    return $slug;
+}
 
     /**
      * يتأكد إن parent_id الجديد مش نسل من القسم الحالي (يمنع الدورة).

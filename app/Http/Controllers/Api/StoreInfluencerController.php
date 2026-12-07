@@ -12,12 +12,14 @@ use Illuminate\Http\Request;
 
 class StoreInfluencerController extends Controller
 {
-    /**
+        /**
      * GET /api/influencers
      *   ?specialty=fashion   فلتر بالتخصص
      *   ?brand_id=aurora-fry  مؤثرو البراند (id أو slug) مع منتجاتهم
+     *   ?following=0          المؤثرين اللي مش متابعهم (يحتاج توكن)
+     *   ?following=1          المؤثرين اللي متابعهم (يحتاج توكن)
      */
-       public function index(Request $request)
+    public function index(Request $request)
     {
         $viewer  = $request->user('sanctum');
         $stories = app(InfluencerStoryService::class);
@@ -31,6 +33,21 @@ class StoreInfluencerController extends Controller
             $query->withExists([
                 'followers as is_following' => fn ($q) => $q->where('influencer_follows.user_id', $viewer->id),
             ]);
+        }
+
+        if ($request->filled('following')) {
+            if (!$viewer) {
+                return response()->json(['message' => 'Unauthenticated.'], 401);
+            }
+
+            $followedByViewer = fn ($q) => $q->where('influencer_follows.user_id', $viewer->id);
+
+            if ($request->boolean('following')) {
+                $query->whereHas('followers', $followedByViewer);
+            } else {
+                $query->whereDoesntHave('followers', $followedByViewer)
+                    ->where('users.id', '!=', $viewer->id);
+            }
         }
 
         if ($request->filled('specialty')) {

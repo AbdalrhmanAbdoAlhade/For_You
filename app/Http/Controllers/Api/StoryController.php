@@ -57,12 +57,14 @@ public function creator(Request $request, string $key)
             'slug'          => $influencer->influencerProfile?->handle,
             'avatar'        => $influencer->avatar,
             'cover_image'   => $influencer->influencerProfile?->cover_image,
-            'is_following'  => $viewer ? $this->follows->isFollowing($viewer, $influencer->id) : null,
+            'is_following'  => $viewer ? $this->follows->isFollowing($viewer, $influencer->id) : false,
+          'followers_count' => (int) ($this->follows->followersCounts([$influencer->id])[$influencer->id] ?? 0),
             'stories_count' => $stories->count(),
             'seen_count'    => $viewer ? $stories->where('is_seen', true)->count() : null,
         ],
     ]);
 }
+
 
 /** GET stories/featured: أفضل مؤثر حسب الطلبات المسلّمة آخر 7 أيام */
 public function featured(Request $request)
@@ -76,6 +78,12 @@ public function featured(Request $request)
 
     $winner->loadMissing('influencerProfile');
 
+    $followersCount = (int) ($this->follows->followersCounts([$winner->id])[$winner->id] ?? 0);
+
+    $isFollowing = $viewer
+        ? $this->follows->isFollowing($viewer, $winner->id)
+        : false;
+
     return response()->json([
         'data' => [
             'id'                => (int) $winner->id,
@@ -85,6 +93,8 @@ public function featured(Request $request)
             'cover_image'       => $winner->influencerProfile?->cover_image,
             'instagram_url'     => $winner->influencerProfile?->instagram_url,
             'conversions_count' => (int) ($winner->weekly_delivered_orders_count ?? 0),
+            'is_following'      => $isFollowing,
+            'followers_count'   => $followersCount,
             'stories_count'     => (int) $winner->stories_count,
             'seen_count'        => $winner->seen_count,
             'has_stories'       => (bool) $winner->has_stories,

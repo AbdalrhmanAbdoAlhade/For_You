@@ -12,18 +12,18 @@ class ProductVariantResource extends JsonResource
         $isStaff = $request->user()
             && in_array($request->user()->type, ['admin', 'employee'], true);
 
-        $product = $this->relationLoaded('product') ? $this->product : null;
-
         return [
-            'id'    => $this->id,
-            'size'  => $this->size,
-            'color' => $this->color,
-            'label' => $this->label,
-            'sku'   => $this->when($isStaff, $this->sku),
+            'id'        => $this->id,
+            'size'      => $this->size,
+            'color'     => $this->color,
+            'color_hex' => $this->color_hex,
+            'label'     => $this->label,
+            'sku'       => $this->when($isStaff, $this->sku),
 
             'price'          => $this->price !== null ? (float) $this->price : null,
             'discount_price' => $this->discount_price !== null ? (float) $this->discount_price : null,
 
+            'quantity' => $this->when($isStaff, $this->stock),
             'stock'    => $this->when($isStaff, $this->stock),
             'in_stock' => $this->is_in_stock,
 
