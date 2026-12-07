@@ -23,6 +23,7 @@ class Banner extends Model
         'is_active',
         'starts_at',
         'ends_at',
+      'image_2',
     ];
 
     protected $casts = [

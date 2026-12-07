@@ -9,10 +9,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ProductVariant extends Model
 {
-    protected $fillable = [
+        protected $fillable = [
         'product_id',
         'size',
         'color',
+        'color_hex',
         'sku',
         'stock',
         'price',
