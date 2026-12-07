@@ -49,7 +49,9 @@ class CreatorProfileResource extends JsonResource
                 ? BrandResource::collection($this->brands)
                 : [],
 
-            'campaigns' => [],
+                       'campaigns' => $this->relationLoaded('campaigns')
+                ? CampaignResource::collection($this->campaigns)
+                : [],
         ];
     }
 }
