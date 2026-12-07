@@ -76,7 +76,16 @@ class VariantService
                     ],
                 ]);
             }
-
+ $seen = [];
+foreach ($variants as $i => $variant) {
+    $key = mb_strtolower(trim((string) ($variant['size'] ?? ''))) . '|' . mb_strtolower(trim((string) ($variant['color'] ?? '')));
+    if (isset($seen[$key])) {
+        throw ValidationException::withMessages([
+            "variants.$i.size" => __('نفس تركيبة المقاس/اللون مكررة'),
+        ]);
+    }
+    $seen[$key] = true;
+}
             foreach ($variants as $i => $variant) {
                 $lockedProduct->variants()->create([
                     'size'           => $variant['size'] ?? null,
@@ -87,6 +96,7 @@ class VariantService
                     'discount_price' => $variant['discount_price'] ?? null,
                     'sort_order'     => $variant['sort_order'] ?? $i,
                     'is_active'      => $variant['is_active'] ?? true,
+                  'color_hex'      => $variant['color_hex'] ?? null,
                 ]);
             }
 
