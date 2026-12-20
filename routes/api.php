@@ -77,6 +77,9 @@ use App\Http\Controllers\Admin\ProductVariantController;
 // PUBLIC ROUTES
 // ======================================================================
 
+Route::get('influencers/{key}/campaigns', [CreatorProfileController::class, 'campaigns']);
+
+Route::get('influencers/{key}/campaigns/{brandKey}', [CreatorProfileController::class, 'campaignProducts']);
 // ---- System / Support ----
 Route::get('brands/{key}/influencers/{ikey}/picks', [CreatorProfileController::class, 'brandPicks']);
 Route::get('admin/health/fcm', function () {
