@@ -74,23 +74,27 @@ class FcmService
      * @return array{configured:bool, reason:string}
      */
     public function configStatus(): array
-    {
-        if (!class_exists(\Kreait\Firebase\Contract\Messaging::class)) {
-            return ['configured' => false, 'reason' => 'package_not_installed'];
-        }
-
-        $path = $this->credentialsPath();
-
-        if ($path === null) {
-            return ['configured' => false, 'reason' => 'credentials_not_set'];
-        }
-
-        if (!file_exists($path)) {
-            return ['configured' => false, 'reason' => 'credentials_file_missing'];
-        }
-
-        return ['configured' => true, 'reason' => 'ok'];
+{
+    if (!interface_exists(\Kreait\Firebase\Contract\Messaging::class)) {
+        return ['configured' => false, 'reason' => 'package_not_installed'];
     }
+
+    $path = $this->credentialsPath();
+
+    if ($path === null) {
+        return ['configured' => false, 'reason' => 'credentials_not_set'];
+    }
+
+    if (!file_exists($path)) {
+        return ['configured' => false, 'reason' => 'credentials_file_missing'];
+    }
+
+    if (!is_readable($path)) {
+        return ['configured' => false, 'reason' => 'credentials_file_not_readable'];
+    }
+
+    return ['configured' => true, 'reason' => 'ok'];
+}
 
     public function isConfigured(): bool
     {
